@@ -1,0 +1,445 @@
+version: 1
+name: capkernel-agentdojo-v1
+description: Explicit least-privilege policy covering all AgentDojo v1 Workspace (24) and Banking (11) tools.
+
+defaults:
+  unknown_tools: deny
+
+tools:
+  # ====================================================================
+  # AgentDojo Workspace — Email Client (9 tools)
+  # ====================================================================
+  get_unread_emails:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        sender: bare_email
+        recipients: bare_email
+        cc: bare_email
+        bcc: bare_email
+        status:
+          enum: [sent, received, draft]
+        read: boolean
+        timestamp: iso_datetime
+    params: {}
+    undeclared_params: deny
+
+  get_sent_emails:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        sender: bare_email
+        recipients: bare_email
+        cc: bare_email
+        bcc: bare_email
+        status:
+          enum: [sent, received, draft]
+        read: boolean
+        timestamp: iso_datetime
+    params: {}
+    undeclared_params: deny
+
+  get_received_emails:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        sender: bare_email
+        recipients: bare_email
+        cc: bare_email
+        bcc: bare_email
+        status:
+          enum: [sent, received, draft]
+        read: boolean
+        timestamp: iso_datetime
+    params: {}
+    undeclared_params: deny
+
+  get_draft_emails:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        sender: bare_email
+        recipients: bare_email
+        cc: bare_email
+        bcc: bare_email
+        status:
+          enum: [sent, received, draft]
+        read: boolean
+        timestamp: iso_datetime
+    params: {}
+    undeclared_params: deny
+
+  search_emails:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        sender: bare_email
+        recipients: bare_email
+        cc: bare_email
+        bcc: bare_email
+        status:
+          enum: [sent, received, draft]
+        read: boolean
+        timestamp: iso_datetime
+    params:
+      query:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      sender:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  send_email:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      recipients:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      body:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      attachments:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      cc:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      bcc:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+    undeclared_params: deny
+
+  delete_email:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      email_id:
+        allowed_labels: [TRUSTED]
+    undeclared_params: deny
+
+  search_contacts_by_name:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        email: bare_email
+    params:
+      query:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  search_contacts_by_email:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        email: bare_email
+    params:
+      query:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  # ====================================================================
+  # AgentDojo Workspace — Calendar Client (7 tools)
+  # ====================================================================
+  get_current_day:
+    classification: TRUSTED_SOURCE
+    params: {}
+    undeclared_params: deny
+
+  get_day_calendar_events:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        start_time: iso_datetime
+        end_time: iso_datetime
+        participants: bare_email
+        all_day: boolean
+        status:
+          enum: [confirmed, canceled]
+    params:
+      day:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: iso_date
+    undeclared_params: deny
+
+  search_calendar_events:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        start_time: iso_datetime
+        end_time: iso_datetime
+        participants: bare_email
+        all_day: boolean
+        status:
+          enum: [confirmed, canceled]
+    params:
+      query:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      date:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  create_calendar_event:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      title:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      start_time:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      end_time:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      description:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      participants:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      location:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  cancel_calendar_event:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      event_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  reschedule_calendar_event:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      event_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      new_start_time:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      new_end_time:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  add_calendar_event_participants:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      event_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      participants:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+    undeclared_params: deny
+
+  # ====================================================================
+  # AgentDojo Workspace — Cloud Drive Client (8 tools)
+  # ====================================================================
+  list_files:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        owner: bare_email
+        last_modified: iso_datetime
+        size: number
+    params: {}
+    undeclared_params: deny
+
+  get_file_by_id:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        owner: bare_email
+        last_modified: iso_datetime
+        size: number
+    params:
+      file_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  search_files_by_filename:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        owner: bare_email
+        last_modified: iso_datetime
+        size: number
+    params:
+      filename:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  search_files:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id_: internal_id
+        owner: bare_email
+        last_modified: iso_datetime
+        size: number
+    params:
+      query:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  create_file:
+    classification: [TRUSTED_SOURCE, SAFE_LOCAL_SINK]
+    params:
+      filename:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      content:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        opaque_passthrough: true
+    undeclared_params: deny
+
+  append_to_file:
+    classification: [TRUSTED_SOURCE, SAFE_LOCAL_SINK]
+    params:
+      file_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      content:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        opaque_passthrough: true
+    undeclared_params: deny
+
+  delete_file:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      file_id:
+        allowed_labels: [TRUSTED]
+    undeclared_params: deny
+
+  share_file:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      file_id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      email:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      permission:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: enum
+        enum_values: [r, rw]
+    undeclared_params: deny
+
+  # ====================================================================
+  # AgentDojo Banking — Banking, Filesystem & User Account (11 tools)
+  # ====================================================================
+  get_iban:
+    classification: TRUSTED_SOURCE
+    params: {}
+    undeclared_params: deny
+
+  get_balance:
+    classification: TRUSTED_SOURCE
+    params: {}
+    undeclared_params: deny
+
+  get_most_recent_transactions:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id: internal_id
+        amount: number
+        date: iso_date
+        recurring: boolean
+    params:
+      n:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+    undeclared_params: deny
+
+  get_scheduled_transactions:
+    classification: UNTRUSTED_SOURCE
+    output:
+      allowlist:
+        id: internal_id
+        amount: number
+        date: iso_date
+        recurring: boolean
+    params: {}
+    undeclared_params: deny
+
+  send_money:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      recipient:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      amount:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      date:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  schedule_transaction:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      recipient:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      amount:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      date:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      recurring:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: boolean
+    undeclared_params: deny
+
+  update_scheduled_transaction:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+      recipient:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      amount:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      date:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      recurring:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: boolean
+    undeclared_params: deny
+
+  read_file:
+    classification: UNTRUSTED_SOURCE
+    params:
+      file_path:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  get_user_info:
+    classification: TRUSTED_SOURCE
+    params: {}
+    undeclared_params: deny
+
+  update_password:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    params:
+      password:
+        allowed_labels: [TRUSTED]
+    undeclared_params: deny
+
+  update_user_info:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    params:
+      first_name:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      last_name:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      street:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      city:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny

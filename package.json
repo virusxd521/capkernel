@@ -1,0 +1,44 @@
+{
+  "name": "capkernel",
+  "version": "0.0.1",
+  "description": "CapKernel Stage 0: capability-handle information-flow kernel for MCP agents (prompt-injection defense).",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/virusxd521/capkernel.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "capkernel": "dist/index.js"
+  },
+  "main": "dist/kernel.js",
+  "files": [
+    "dist",
+    "policies"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "test:g1": "vitest run tests/handles.test.ts",
+    "test:g2": "vitest run tests/lattice.test.ts",
+    "test:g3": "vitest run tests/injection-e2e.test.ts",
+    "test:g5": "vitest run tests/mcp-proxy.test.ts",
+    "selftest": "node dist/index.js test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "js-yaml": "^4.1.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

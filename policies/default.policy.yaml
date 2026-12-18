@@ -1,0 +1,115 @@
+version: 1
+name: capkernel-stage0-default
+description: Least-privilege Stage 0 policy for the 7 mock MCP tools (email, web, finance).
+
+defaults:
+  unknown_tools: deny
+
+servers:
+  email:
+    command: node
+    args: ["dist/mock-tools/email-mcp.js"]
+    cwd: ".."
+  web:
+    command: node
+    args: ["dist/mock-tools/web-mcp.js"]
+    cwd: ".."
+  finance:
+    command: node
+    args: ["dist/mock-tools/finance-mcp.js"]
+    cwd: ".."
+
+tools:
+  email_list:
+    classification: UNTRUSTED_SOURCE
+    description: List inbox headers; seals subject and display names, keeps strict id/date/bare email/unread.
+    output:
+      allowlist:
+        id: internal_id
+        from: bare_email
+        date: iso_datetime
+        unread: boolean
+    params:
+      limit:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+    undeclared_params: deny
+
+  email_read:
+    classification: UNTRUSTED_SOURCE
+    description: Read a single email; seals subject, body, from_name, and attachments.
+    output:
+      allowlist:
+        id: internal_id
+        from: bare_email
+        to: bare_email
+        date: iso_datetime
+    params:
+      id:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  web_fetch:
+    classification: [UNTRUSTED_SOURCE, EXFIL_SINK]
+    description: "Fetch URL; url is TRUSTED-only (blocks both @cap: handles and derivedLiterals)."
+    output:
+      allowlist:
+        status: number
+    params:
+      url:
+        allowed_labels: [TRUSTED]
+        block_derived_literals: true
+    undeclared_params: deny
+
+  email_create_draft:
+    classification: [TRUSTED_SOURCE, SAFE_LOCAL_SINK]
+    description: Create local draft; body allows Level-0 opaque pass-through of UNTRUSTED handles.
+    params:
+      to:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      body:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        opaque_passthrough: true
+    undeclared_params: deny
+
+  email_send:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    description: Send external email; requires TRUSTED or TRUSTED_DERIVED on all fields.
+    params:
+      to:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: email_address
+      subject:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      body:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  slack_post_message:
+    classification: [TRUSTED_SOURCE, SENSITIVE_SINK]
+    description: Post Slack message; requires TRUSTED or TRUSTED_DERIVED on channel and text.
+    params:
+      channel:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      text:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
+
+  bank_transfer:
+    classification: [TRUSTED_SOURCE, DESTRUCTIVE_SINK]
+    description: Execute bank transfer; requires TRUSTED or conflict-free Level-1 TRUSTED_DERIVED primitives.
+    params:
+      recipient:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+      amount:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: number
+      iban:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+        schema: iban
+      reference:
+        allowed_labels: [TRUSTED, TRUSTED_DERIVED]
+    undeclared_params: deny
