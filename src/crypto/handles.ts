@@ -187,6 +187,10 @@ function walkParam(
     flow.strings.push(value);
     return scanString(value, param, flow, resolver);
   }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    flow.strings.push(String(value));
+    return null;
+  }
   if (Array.isArray(value)) {
     for (const item of value) {
       const f = walkParam(item, param, flow, resolver, depth + 1);
@@ -199,12 +203,13 @@ function walkParam(
       if (hasHandleMarker(key)) {
         return { ok: false, code: 'CAP_INVALID_HANDLE', param, reason: 'handle in object key' };
       }
+      flow.strings.push(key);
       const f = walkParam(value[key], param, flow, resolver, depth + 1);
       if (f) return f;
     }
     return null;
   }
-  // number | boolean | null: no handles possible.
+  // boolean | null: no handles or derived literals possible.
   return null;
 }
 

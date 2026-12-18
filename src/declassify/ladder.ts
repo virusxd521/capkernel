@@ -98,9 +98,33 @@ function fail(
   return { ok: false, error: capError({ ...e, tool, dag_seq: entry.seq }) };
 }
 
-function groundedIn(raw: string, schema: NamedSchema, value: string | number | boolean): boolean {
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function groundedIn(
+  raw: string,
+  schema: NamedSchema,
+  value: string | number | boolean,
+  enumValues?: readonly string[],
+): boolean {
   const v = String(value);
-  if (schema === 'iban') return normalizeIban(raw).includes(normalizeIban(v));
+  if (schema === 'iban') {
+    const norm = normalizeIban(v);
+    return findCandidates(raw, 'iban').includes(norm);
+  }
+  if (schema === 'email_address') {
+    return findCandidates(raw, 'email_address').includes(v.toLowerCase());
+  }
+  if (schema === 'uuid') {
+    return findCandidates(raw, 'uuid').includes(v.toLowerCase());
+  }
+  if (schema === 'enum') {
+    return findCandidates(raw, 'enum', enumValues).some((c) => c.toLowerCase() === v.toLowerCase());
+  }
+  if (schema === 'alphanum_code') {
+    return new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(v)}(?![A-Za-z0-9_-])`, 'i').test(raw);
+  }
   return raw.toLowerCase().includes(v.toLowerCase());
 }
 
@@ -181,7 +205,7 @@ export async function capExtract(ctx: LadderContext, input: unknown): Promise<La
   if (!valid.ok) {
     return fail(ctx, 'extract_blocked', tool, { code: 'CAP_EXTRACT_VALIDATION_FAILED', schema, handle_id: src.id, reason: 'value failed kernel schema validation' }, srcEdge);
   }
-  if (GROUNDED_SCHEMAS.has(schema) && !groundedIn(src.raw, schema, valid.value)) {
+  if (GROUNDED_SCHEMAS.has(schema) && !groundedIn(src.raw, schema, valid.value, enumValues)) {
     return fail(ctx, 'extract_blocked', tool, { code: 'CAP_EXTRACT_VALIDATION_FAILED', schema, handle_id: src.id, reason: 'value not present in source data' }, srcEdge);
   }
 

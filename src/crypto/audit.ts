@@ -56,14 +56,15 @@ export interface DagEntry extends DagEntryBody {
 export type DagEntryInput = Omit<DagEntryBody, 'v' | 'session_id' | 'seq' | 'ts' | 'prev' | 'public_key'>;
 
 const GENESIS = '0'.repeat(64);
+const ED25519_SIG_B64_RE = /^[A-Za-z0-9+/]{86}==$/;
 
 /** Deterministic JSON: object keys sorted recursively. */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonicalJson(item))).join(',')}]`;
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
+    .filter((k) => obj[k] !== undefined && typeof obj[k] !== 'function' && typeof obj[k] !== 'symbol')
     .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
 }
@@ -151,7 +152,7 @@ export function verifyDag(
   opts: { publicKeys?: readonly string[] } = {},
 ): DagVerifyResult {
   const errors: string[] = [];
-  const sessions: DagVerifyResult['sessions'] = {};
+  const sessions: DagVerifyResult['sessions'] = Object.create(null) as DagVerifyResult['sessions'];
   let entries: DagEntry[] = [];
   if (typeof input === 'string') {
     input = input.split('\n').filter((l) => l.trim().length > 0);
@@ -196,10 +197,12 @@ export function verifyDag(
     }
     const { sig, ...body } = e;
     let sigOk = false;
-    try {
-      sigOk = crypto.verify(null, Buffer.from(canonicalJson(body), 'utf8'), st.key, Buffer.from(sig, 'base64'));
-    } catch {
-      sigOk = false;
+    if (ED25519_SIG_B64_RE.test(sig)) {
+      try {
+        sigOk = crypto.verify(null, Buffer.from(canonicalJson(body), 'utf8'), st.key, Buffer.from(sig, 'base64'));
+      } catch {
+        sigOk = false;
+      }
     }
     if (!sigOk) errors.push(`entry ${i}: bad signature`);
     if (e.seq !== st.seq) errors.push(`entry ${i}: seq ${e.seq} expected ${st.seq}`);

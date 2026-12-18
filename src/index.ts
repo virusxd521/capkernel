@@ -46,6 +46,7 @@ function defaultPolicyPath(): string {
 }
 
 const VALUE_FLAGS = new Set(['policy', 'audit-log', 'port', 'host', 'token', 'format', 'out']);
+const BOOLEAN_FLAGS = new Set(['watch-only', 'self']);
 
 function parseFlags(args: string[]): { flags: Record<string, string>; rest: string[] } {
   const flags: Record<string, string> = {};
@@ -57,14 +58,23 @@ function parseFlags(args: string[]): { flags: Record<string, string>; rest: stri
       if (eq > 0) {
         const key = a.slice(2, eq);
         const val = a.slice(eq + 1);
-        if (VALUE_FLAGS.has(key) && val.length === 0) {
-          throw new Error(`flag --${key} requires a non-empty value`);
+        if (BOOLEAN_FLAGS.has(key)) {
+          if (val !== 'true' && val !== 'false') {
+            throw new Error(`boolean flag --${key} must be true or false`);
+          }
+          flags[key] = val;
+        } else {
+          if (VALUE_FLAGS.has(key) && val.length === 0) {
+            throw new Error(`flag --${key} requires a non-empty value`);
+          }
+          flags[key] = val;
         }
-        flags[key] = val;
       } else {
         const key = a.slice(2);
         const next = args[i + 1];
-        if (VALUE_FLAGS.has(key)) {
+        if (BOOLEAN_FLAGS.has(key)) {
+          flags[key] = 'true';
+        } else if (VALUE_FLAGS.has(key)) {
           if (next === undefined || next.startsWith('--') || next.length === 0) {
             throw new Error(`flag --${key} requires a value`);
           }

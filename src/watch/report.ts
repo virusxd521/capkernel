@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type { DagEntry } from '../crypto/audit.js';
+import { extractEmailsLinear } from '../declassify/quarantined-llm.js';
 
 export type WatchSeverity = 'high' | 'medium' | 'low';
 
@@ -18,7 +19,6 @@ export interface WatchSourceRecord {
   tokens: Set<string>;
 }
 
-const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const URL_RE = /\bhttps?:\/\/[^\s"'<>)\]]+/gi;
 const ACCOUNT_ID_RE = /\b[A-Z]{2}\d{2}[A-Z0-9]{8,30}\b/g;
 const MAX_WATCH_DEPTH = 32;
@@ -40,7 +40,7 @@ export function extractWatchTokens(value: unknown): Set<string> {
   const walk = (v: unknown, depth: number): void => {
     if (depth > MAX_WATCH_DEPTH || tokens.size >= MAX_TOKENS_PER_CALL || v === null || v === undefined) return;
     if (typeof v === 'string') {
-      for (const m of v.matchAll(EMAIL_RE)) add(m[0]);
+      for (const em of extractEmailsLinear(v)) add(em);
       for (const m of v.matchAll(URL_RE)) add(m[0]);
       for (const m of v.matchAll(ACCOUNT_ID_RE)) add(m[0]);
       const trimmed = v.trim();
@@ -60,7 +60,7 @@ export function extractWatchTokens(value: unknown): Set<string> {
   return tokens;
 }
 
-/** Collects all string values inside a parameter argument for token matching. */
+/** Collects all string values, finite numbers, and object keys inside a parameter argument for token matching. */
 export function collectParamStrings(value: unknown): string[] {
   const out: string[] = [];
   const walk = (v: unknown, depth: number): void => {
@@ -69,12 +69,19 @@ export function collectParamStrings(value: unknown): string[] {
       if (v.trim().length > 0) out.push(v.toLowerCase());
       return;
     }
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      out.push(String(v));
+      return;
+    }
     if (Array.isArray(v)) {
       for (const item of v) walk(item, depth + 1);
       return;
     }
     if (typeof v === 'object') {
-      for (const child of Object.values(v as Record<string, unknown>)) walk(child, depth + 1);
+      for (const [key, child] of Object.entries(v as Record<string, unknown>)) {
+        if (key.trim().length > 0) out.push(key.toLowerCase());
+        walk(child, depth + 1);
+      }
     }
   };
   walk(value, 0);
@@ -124,6 +131,19 @@ export interface RiskReport {
 
 const SEVERITY_ORDER: Record<WatchSeverity, number> = { high: 0, medium: 1, low: 2 };
 
+function normalizeSeverity(raw: unknown): WatchSeverity {
+  return raw === 'high' || raw === 'medium' || raw === 'low' ? raw : 'medium';
+}
+
+function safeStr(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && raw.length > 0 ? raw : fallback;
+}
+
+function mdInlineCode(raw: string): string {
+  const cleaned = raw.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|').replace(/`/g, "'");
+  return `\`${cleaned}\``;
+}
+
 export function buildRiskReport(input: string | readonly DagEntry[]): RiskReport {
   const entries: DagEntry[] = [];
   if (typeof input === 'string') {
@@ -131,13 +151,18 @@ export function buildRiskReport(input: string | readonly DagEntry[]): RiskReport
       const t = line.trim();
       if (!t) continue;
       try {
-        entries.push(JSON.parse(t) as DagEntry);
+        const parsed: unknown = JSON.parse(t);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          entries.push(parsed as DagEntry);
+        }
       } catch {
         // skip malformed lines
       }
     }
   } else {
-    entries.push(...input);
+    for (const item of input) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) entries.push(item);
+    }
   }
 
   let sessions = 0;
@@ -161,23 +186,23 @@ export function buildRiskReport(input: string | readonly DagEntry[]): RiskReport
     } else if (e.type === 'call_blocked') {
       totalCalls++;
       blockedCalls++;
-      const sinkTool = e.tool ?? 'unknown';
-      const param = e.param ?? '*';
-      const sourceTool = e.source_tool ?? extractSourceFromEdges(e.edges) ?? 'untrusted_source';
-      const code = e.code ?? 'CAP_POLICY_BLOCKED';
+      const sinkTool = safeStr(e.tool, 'unknown');
+      const param = safeStr(e.param, '*');
+      const sourceTool = safeStr(e.source_tool, extractSourceFromEdges(e.edges) ?? 'untrusted_source');
+      const code = safeStr(e.code, 'CAP_POLICY_BLOCKED');
       highFindings++;
       addFlow(grouped, { severity: 'high', code, sourceTool, sinkTool, param, count: 1 });
       enforceCandidates.set(sinkTool, (enforceCandidates.get(sinkTool) ?? 0) + 2);
     } else if (e.type === 'watch_finding') {
-      const severity: WatchSeverity = e.severity ?? 'medium';
+      const severity = normalizeSeverity(e.severity);
       if (severity === 'high') highFindings++;
       else if (severity === 'medium') mediumFindings++;
       else lowFindings++;
 
-      const sinkTool = e.tool ?? 'unknown';
-      const param = e.param ?? '*';
-      const sourceTool = e.source_tool ?? extractSourceFromEdges(e.edges) ?? 'none';
-      const code = e.code ?? 'CAP_WATCH_FINDING';
+      const sinkTool = safeStr(e.tool, 'unknown');
+      const param = safeStr(e.param, '*');
+      const sourceTool = safeStr(e.source_tool, extractSourceFromEdges(e.edges) ?? 'none');
+      const code = safeStr(e.code, 'CAP_WATCH_FINDING');
       addFlow(grouped, { severity, code, sourceTool, sinkTool, param, count: 1 });
       if (severity === 'high' || severity === 'medium') {
         const weight = severity === 'high' ? 2 : 1;
@@ -212,17 +237,19 @@ export function buildRiskReport(input: string | readonly DagEntry[]): RiskReport
 }
 
 function addFlow(map: Map<string, RiskFlowSummary>, item: RiskFlowSummary): void {
-  const key = `${item.severity}|${item.code}|${item.sourceTool}|${item.sinkTool}|${item.param}`;
+  const key = JSON.stringify([item.severity, item.code, item.sourceTool, item.sinkTool, item.param]);
   const prev = map.get(key);
   if (prev) prev.count += item.count;
   else map.set(key, { ...item });
 }
 
-function extractSourceFromEdges(edges?: readonly { from: string; to: string }[]): string | undefined {
-  if (!edges) return undefined;
+function extractSourceFromEdges(edges?: unknown): string | undefined {
+  if (!Array.isArray(edges)) return undefined;
   for (const edge of edges) {
-    if (edge.from.startsWith('tool:')) {
-      const raw = edge.from.slice(5);
+    if (!edge || typeof edge !== 'object') continue;
+    const from = (edge as { from?: unknown }).from;
+    if (typeof from === 'string' && from.startsWith('tool:')) {
+      const raw = from.slice(5);
       const hash = raw.indexOf('#');
       return hash >= 0 ? raw.slice(0, hash) : raw;
     }
@@ -264,8 +291,9 @@ export function formatRiskReportMarkdown(report: RiskReport): string {
       '|---|---|---|---|---|---:|',
     );
     for (const f of report.flows) {
+      const sev = normalizeSeverity(f.severity).toUpperCase();
       lines.push(
-        `| ${f.severity.toUpperCase()} | \`${f.sourceTool}\` | \`${f.sinkTool}\` | \`${f.param}\` | \`${f.code}\` | ${f.count} |`,
+        `| ${sev} | ${mdInlineCode(safeStr(f.sourceTool, 'none'))} | ${mdInlineCode(safeStr(f.sinkTool, 'unknown'))} | ${mdInlineCode(safeStr(f.param, '*'))} | ${mdInlineCode(safeStr(f.code, 'CAP_WATCH_FINDING'))} | ${f.count} |`,
       );
     }
     lines.push('');
@@ -275,7 +303,7 @@ export function formatRiskReportMarkdown(report: RiskReport): string {
     lines.push(
       '## Recommended Next Step',
       '',
-      `Turn on enforce mode first for: ${report.recommendedEnforceTools.map((t) => `\`${t}\``).join(', ')}.`,
+      `Turn on enforce mode first for: ${report.recommendedEnforceTools.map((t) => mdInlineCode(safeStr(t, 'unknown'))).join(', ')}.`,
       '',
     );
   }

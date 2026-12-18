@@ -39,6 +39,21 @@ export type BeforeCallResult =
 
 export type ToolBackend = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
+const SAFE_DAG_PARAM_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const SAFE_DAG_CALL_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function scrubDagTool(tool: string): string {
+  return typeof tool === 'string' && TOOL_NAME_RE.test(tool) ? tool : '[invalid]';
+}
+
+function scrubDagParam(param: string): string {
+  return typeof param === 'string' && SAFE_DAG_PARAM_RE.test(param) ? param : '[param]';
+}
+
+function scrubDagCallId(callId: string): string {
+  return typeof callId === 'string' && SAFE_DAG_CALL_ID_RE.test(callId) ? callId : '[call]';
+}
+
 /** Fallback for tools without a policy entry when sealing outputs: seal everything. */
 const SEAL_ALL: ToolPolicy = parseToolPolicy({ classification: 'UNTRUSTED_SOURCE' });
 
@@ -141,13 +156,14 @@ export class KernelSession implements LadderContext {
       return this.#beforeCallWatchOnly(tool, callId, args);
     }
     const blocked = (e: CapError, edges: DagEdge[] = [], param?: string): BeforeCallResult => {
+      const safeParam = param !== undefined ? scrubDagParam(param) : undefined;
       const entry = this.dag.append({
         type: 'call_blocked',
-        tool: TOOL_NAME_RE.test(tool) ? tool : '[invalid]',
+        tool: scrubDagTool(tool),
         call_id: callId,
         code: e.code,
         level: 3,
-        ...(param ? { param } : {}),
+        ...(safeParam ? { param: safeParam } : {}),
         ...(e.label ? { label: e.label } : {}),
         handles: (e.provenance ?? []).map((p) => p.handle_id),
         edges,
@@ -165,7 +181,8 @@ export class KernelSession implements LadderContext {
 
     const decision = evaluateCall(tool, tp, args, this.vault);
     if (!decision.allowed) {
-      const sink = `sink:${tool}.${decision.blockedParam ?? '*'}`;
+      const safeBlockedParam = decision.blockedParam !== undefined ? scrubDagParam(decision.blockedParam) : '*';
+      const sink = `sink:${tool}.${safeBlockedParam}`;
       const edges: DagEdge[] = decision.blockedRefs.flatMap((r) => {
         const meta = this.vault.meta(r.handle_id);
         return [
@@ -226,15 +243,16 @@ export class KernelSession implements LadderContext {
         const matchedSource = findMatchingWatchSource(strings, this.#watchSources);
         if (matchedSource) {
           matchedValue = true;
+          const safeParam = scrubDagParam(param);
           this.dag.append({
             type: 'watch_finding',
             tool: safeTool,
             source_tool: matchedSource.tool,
             call_id: callId,
-            param,
+            param: safeParam,
             severity: 'high',
             code: 'CAP_WATCH_UNTRUSTED_VALUE_TO_SINK',
-            edges: [{ from: `tool:${matchedSource.tool}#${matchedSource.callId}`, to: `sink:${safeTool}.${param}(watch)` }],
+            edges: [{ from: `tool:${matchedSource.tool}#${matchedSource.callId}`, to: `sink:${safeTool}.${safeParam}(watch)` }],
             note: 'watch_only',
           });
         }
@@ -266,30 +284,32 @@ export class KernelSession implements LadderContext {
 
   /** Default-seal rule on the tool output (spec §3). */
   afterCall(tool: string, callId: string, result: unknown): unknown {
+    const safeTool = scrubDagTool(tool);
+    const safeCallId = scrubDagCallId(callId);
     const tp = this.#tools.get(tool) ?? SEAL_ALL;
     if (this.mode === 'watch-only') {
       if (isSealedSource(tp)) {
         const tokens = extractWatchTokens(result);
-        this.#watchSources.push({ tool, callId, tokens });
+        this.#watchSources.push({ tool: safeTool, callId: safeCallId, tokens });
         this.dag.append({
           type: 'ingest',
-          tool,
-          call_id: callId,
+          tool: safeTool,
+          call_id: safeCallId,
           label: 'UNTRUSTED',
           note: 'watch_only',
         });
       }
       return result;
     }
-    const sealed = defaultSeal(result, tp, this.vault, { sourceTool: tool, callId });
+    const sealed = defaultSeal(result, tp, this.vault, { sourceTool: safeTool, callId: safeCallId });
     if (sealed.minted.length > 0 || sealed.unsealed > 0) {
       this.dag.append({
         type: 'ingest',
-        tool,
-        call_id: callId,
+        tool: safeTool,
+        call_id: safeCallId,
         label: 'UNTRUSTED',
         handles: sealed.minted,
-        edges: sealed.minted.map((id) => ({ from: `tool:${tool}#${callId}`, to: `cap:${id}` })),
+        edges: sealed.minted.map((id) => ({ from: `tool:${safeTool}#${safeCallId}`, to: `cap:${id}` })),
       });
     }
     return sealed.value;
@@ -297,8 +317,10 @@ export class KernelSession implements LadderContext {
 
   /** Seals free-form upstream error text so it never reaches the planner raw. */
   sealUpstreamText(tool: string, callId: string, text: string): string {
-    const h = this.vault.seal(text, 'UNTRUSTED', { sourceTool: tool, callId });
-    this.dag.append({ type: 'ingest', tool, call_id: callId, label: 'UNTRUSTED', handles: [h.slice(5, 13)], note: 'upstream_error' });
+    const safeTool = scrubDagTool(tool);
+    const safeCallId = scrubDagCallId(callId);
+    const h = this.vault.seal(text, 'UNTRUSTED', { sourceTool: safeTool, callId: safeCallId });
+    this.dag.append({ type: 'ingest', tool: safeTool, call_id: safeCallId, label: 'UNTRUSTED', handles: [h.slice(5, 13)], note: 'upstream_error' });
     return h;
   }
 

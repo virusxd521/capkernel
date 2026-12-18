@@ -57,8 +57,16 @@ function cleanEnv(extra?: Record<string, string>): Record<string, string> {
 
 /** Redirects console stdout writers to stderr so nothing can pollute JSON-RPC stdout. */
 export function lockDownStdoutHygiene(): void {
+  const formatArg = (a: unknown): string => {
+    if (typeof a === 'string') return a;
+    try {
+      return JSON.stringify(a);
+    } catch {
+      return String(a);
+    }
+  };
   const toStderr = (...args: unknown[]): void => {
-    process.stderr.write(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ') + '\n');
+    process.stderr.write(args.map(formatArg).join(' ') + '\n');
   };
   console.log = toStderr;
   console.info = toStderr;
@@ -137,8 +145,8 @@ export class McpProxy {
   }
 
   async refreshTools(): Promise<McpToolDescriptor[]> {
-    this.#toolOwners.clear();
-    this.#toolSchemas.clear();
+    const nextOwners = new Map<string, UpstreamHandle>();
+    const nextSchemas = new Map<string, McpToolDescriptor>();
     for (const up of this.#upstreams) {
       const listed = await up.client.listTools();
       const descriptors: McpToolDescriptor[] = (listed.tools ?? []).map((t) => ({
@@ -153,13 +161,17 @@ export class McpProxy {
       const exposedSet = new Set(exposed);
       for (const d of descriptors) {
         if (!exposedSet.has(d.name)) continue;
-        if (this.#toolOwners.has(d.name)) {
+        if (nextOwners.has(d.name)) {
           throw new Error(`CAP_PROXY_DUPLICATE_TOOL: tool '${d.name}' exposed by multiple servers`);
         }
-        this.#toolOwners.set(d.name, up);
-        this.#toolSchemas.set(d.name, d);
+        nextOwners.set(d.name, up);
+        nextSchemas.set(d.name, d);
       }
     }
+    this.#toolOwners.clear();
+    this.#toolSchemas.clear();
+    for (const [k, v] of nextOwners) this.#toolOwners.set(k, v);
+    for (const [k, v] of nextSchemas) this.#toolSchemas.set(k, v);
     return this.session.mode === 'watch-only'
       ? [...this.#toolSchemas.values()]
       : [...this.#toolSchemas.values(), ...VIRTUAL_TOOLS];
@@ -233,7 +245,18 @@ export class McpProxy {
     }
 
     const payload = extractUpstreamPayload(upstreamRes);
-    const sealed = this.session.afterCall(name, before.callId, payload);
+    let sealed: unknown;
+    try {
+      sealed = this.session.afterCall(name, before.callId, payload);
+    } catch (e) {
+      const isTooLarge = e instanceof Error && e.message === 'CAP_VAULT_ENTRY_TOO_LARGE';
+      const err = capError({
+        code: 'CAP_UPSTREAM_ERROR',
+        tool: name,
+        reason: isTooLarge ? 'upstream tool output exceeds vault size limit' : 'failed to seal upstream output',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ error: err }) }], isError: true };
+    }
     const structured =
       sealed && typeof sealed === 'object' && !Array.isArray(sealed) ? (sealed as Record<string, unknown>) : undefined;
     return {

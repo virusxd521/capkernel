@@ -148,7 +148,21 @@ export function evaluateCall(
 
 /** Object keys we pass through as-is; anything else is itself sealed. */
 const SAFE_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
-const DISPLAY_EMAIL_RE = /^\s*(.*?)\s*<\s*([^<>\s]+)\s*>\s*$/s;
+const MAX_DISPLAY_EMAIL_LEN = 512;
+
+/** Linear-time parser for `"Display Name <user@domain>"` avoiding regex backtracking. */
+function parseDisplayEmail(v: string): { displayName: string; email: string } | null {
+  if (v.length > MAX_DISPLAY_EMAIL_LEN) return null;
+  const open = v.lastIndexOf('<');
+  if (open < 0) return null;
+  const close = v.indexOf('>', open + 1);
+  if (close < 0) return null;
+  if (v.slice(close + 1).trim().length > 0) return null;
+  const email = v.slice(open + 1, close).trim();
+  if (!email || email.includes('<') || email.includes('>') || /\s/.test(email)) return null;
+  if (!structuralOk('bare_email', email)) return null;
+  return { displayName: v.slice(0, open).trim(), email };
+}
 const MAX_SEAL_DEPTH = 64;
 
 export interface SealResult {
@@ -213,8 +227,8 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
       if (type && structuralOk(type, v)) return keep(v);
       if (type === 'bare_email') {
         // "Display Name <addr>" -> strip display name (sealed separately by the object walker).
-        const m = DISPLAY_EMAIL_RE.exec(v);
-        if (m && structuralOk('bare_email', m[2])) return keep(m[2]!);
+        const parsed = parseDisplayEmail(v);
+        if (parsed) return keep(parsed.email);
       }
       return seal(v);
     }
@@ -236,9 +250,9 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
         }
         define(k, walk(child, k, depth + 1));
         if (Object.hasOwn(allow, k) && allow[k] === 'bare_email' && typeof child === 'string' && !structuralOk('bare_email', child)) {
-          const m = DISPLAY_EMAIL_RE.exec(child);
-          if (m && structuralOk('bare_email', m[2]) && m[1]) {
-            define(`${k}_display_name`, seal(m[1].replace(/^"|"$/g, '')));
+          const parsed = parseDisplayEmail(child);
+          if (parsed && parsed.displayName) {
+            define(`${k}_display_name`, seal(parsed.displayName.replace(/^"|"$/g, '')));
           }
         }
       }

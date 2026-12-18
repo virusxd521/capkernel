@@ -274,25 +274,36 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
       if (url.pathname === '/v1/after-call') {
         const tool = typeof body.tool === 'string' ? body.tool : '';
         const callId = typeof body.call_id === 'string' ? body.call_id : 'http';
-        if (typeof body.error === 'string' && body.error.length > 0) {
-          const handle = session.sealUpstreamText(tool, callId, body.error);
-          sendJson(res, 200, {
-            ok: true,
-            sealed: {
-              error: capError({ code: 'CAP_UPSTREAM_ERROR', tool, reason: 'upstream tool failed' }),
-              message_handle: handle,
-            },
-          });
+        try {
+          if (typeof body.error === 'string' && body.error.length > 0) {
+            const handle = session.sealUpstreamText(tool, callId, body.error);
+            sendJson(res, 200, {
+              ok: true,
+              sealed: {
+                error: capError({ code: 'CAP_UPSTREAM_ERROR', tool, reason: 'upstream tool failed' }),
+                message_handle: handle,
+              },
+            });
+            return;
+          }
+          const sealed = session.afterCall(tool, callId, body.result ?? null);
+          sendJson(res, 200, { ok: true, sealed });
           return;
+        } catch (err) {
+          if (err instanceof Error && err.message === 'CAP_VAULT_ENTRY_TOO_LARGE') {
+            sendJson(res, 413, {
+              ok: false,
+              error: capError({ code: 'CAP_BAD_REQUEST', tool, reason: 'tool output exceeds vault size limit' }),
+            });
+            return;
+          }
+          throw err;
         }
-        const sealed = session.afterCall(tool, callId, body.result ?? null);
-        sendJson(res, 200, { ok: true, sealed });
-        return;
       }
 
       if (url.pathname === '/v1/cap-extract') {
         const payload =
-          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+          body.arguments !== undefined
             ? body.arguments
             : {
                 handle: body.handle,
@@ -307,7 +318,7 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
 
       if (url.pathname === '/v1/cap-summarize') {
         const payload =
-          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+          body.arguments !== undefined
             ? body.arguments
             : { handle: body.handle, max_words: body.max_words };
         const r = await session.capSummarize(payload);

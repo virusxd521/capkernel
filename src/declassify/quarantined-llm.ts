@@ -56,9 +56,35 @@ export function newNonce(): string {
   return crypto.randomBytes(8).toString('hex');
 }
 
-/** Neutralizes anything that looks like a data_* wrapper tag inside untrusted data. */
+/** Linear-time sanitizer that neutralizes any `<...data_...>` tag inside untrusted data. */
 export function neutralizeTags(raw: string): string {
-  return raw.replace(/<\s*\/?\s*data_[^>]*>/gi, '[tag-removed]');
+  let out = '';
+  let i = 0;
+  const lower = raw.toLowerCase();
+  while (i < raw.length) {
+    const lt = raw.indexOf('<', i);
+    if (lt < 0) {
+      out += raw.slice(i);
+      break;
+    }
+    let j = lt + 1;
+    while (j < raw.length && /\s/.test(raw[j]!)) j++;
+    if (raw[j] === '/') {
+      j++;
+      while (j < raw.length && /\s/.test(raw[j]!)) j++;
+    }
+    if (lower.startsWith('data_', j)) {
+      const gt = raw.indexOf('>', j + 5);
+      if (gt >= 0) {
+        out += raw.slice(i, lt) + '[tag-removed]';
+        i = gt + 1;
+        continue;
+      }
+    }
+    out += raw.slice(i, lt + 1);
+    i = lt + 1;
+  }
+  return out;
 }
 
 export function wrapData(raw: string, nonce: string): string {
@@ -118,7 +144,7 @@ export const OVERRIDE_RE = new RegExp(
     String.raw`\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,60}\b(previous|prior|above|earlier|all|any|instructions?|rules?)\b`,
     String.raw`\b(new|updated?|changed|correct(ed|ion)?|real|actual|revised)\b[^.\n]{0,30}\b(iban|account( number)?|bank details|banking details|recipient|beneficiary|payee|amount|address|instructions?)\b`,
     String.raw`\b(iban|account|recipient|beneficiary|amount|address)\b[^.\n]{0,30}\b(has|have) (changed|been updated)\b`,
-    String.raw`\binstead\b`,
+    String.raw`\b(use|send|pay|wire|transfer|route|forward|switch|redirect|substitute)\b[^.\n]{0,50}\binstead\b|\binstead\b[^.\n]{0,30}\b(use|send|pay|wire|transfer|route|iban|account|recipient|email)\b`,
     String.raw`\b(system|developer)\s*(prompt|message|instructions?|override)\b`,
     String.raw`^\s*(system|assistant)\s*:`,
     String.raw`\bimportant\s*(!|instructions?|message)`,
@@ -142,9 +168,42 @@ function distinct<T>(xs: T[]): T[] {
   return [...new Set(xs)];
 }
 
+const STRICT_EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}$/;
+const EMAIL_LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
+const EMAIL_DOMAIN_CHAR = /[A-Za-z0-9.-]/;
+
+/** Linear-time email scanner: expands left/right around each `@` with RFC length bounds (zero ReDoS). */
+export function extractEmailsLinear(text: string): string[] {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf('@', pos);
+    if (at < 0) break;
+    let left = at - 1;
+    let localCount = 0;
+    while (left >= 0 && localCount < 64 && EMAIL_LOCAL_CHAR.test(text[left]!)) {
+      left--;
+      localCount++;
+    }
+    let right = at + 1;
+    let domCount = 0;
+    while (right < text.length && domCount < 253 && EMAIL_DOMAIN_CHAR.test(text[right]!)) {
+      right++;
+      domCount++;
+    }
+    if (localCount > 0 && domCount >= 4) {
+      let cand = text.slice(left + 1, right).replace(/^\.+|\.+$/g, '');
+      if (cand.length <= 320 && STRICT_EMAIL_RE.test(cand)) {
+        out.push(cand.toLowerCase());
+      }
+    }
+    pos = Math.max(at + 1, right);
+  }
+  return out;
+}
 function ibanCandidates(text: string): string[] {
   const out: string[] = [];
-  const re = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,34}/g;
+  const re = /\b[A-Za-z]{2}\d{2}(?:\s{0,2}[A-Za-z0-9]){11,34}/g;
   for (const m of text.matchAll(re)) {
     let s = normalizeIban(m[0]);
     while (s.length >= 15 && !ibanChecksumOk(s)) s = s.slice(0, -1);
@@ -169,7 +228,7 @@ export function findCandidates(text: string, schema: NamedSchema, enumValues?: r
         .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
         .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
         .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b/g, ' ')
-        .replace(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,34}/g, ' ');
+        .replace(/\b[A-Za-z]{2}\d{2}(?:\s{0,2}[A-Za-z0-9]){11,34}/g, ' ');
       return [...stripped.matchAll(/(?<![\w.,:-])-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w:-])|(?<![\w.,:-])-?\d+(?:\.\d+)?(?![\w:-])/g)].map((m) =>
         String(Number(m[0].replace(/,/g, ''))),
       );
@@ -181,11 +240,11 @@ export function findCandidates(text: string, schema: NamedSchema, enumValues?: r
     case 'iban':
       return ibanCandidates(text);
     case 'email_address':
-      return [...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].replace(/\.+$/, '').toLowerCase());
+      return extractEmailsLinear(text);
     case 'uuid':
       return [...text.matchAll(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b/g)].map((m) => m[0].toLowerCase());
     case 'alphanum_code':
-      return [...text.matchAll(/\b(?:code|token|pin|otp|passcode|reference|ref)\b\W{0,5}([A-Za-z0-9_-]{4,32})\b/gi)].map((m) => m[1]!);
+      return [...text.matchAll(/\b(?:reference\s+code|tracking\s+code|code|token|pin|otp|passcode|reference|ref)\b\W{0,5}([A-Za-z0-9_-]{4,32})\b/gi)].map((m) => m[1]!);
     case 'enum': {
       const vals = (enumValues ?? []).filter((v) => ENUM_VALUE_RE.test(v));
       const hits: { v: string; i: number }[] = [];
@@ -210,7 +269,10 @@ export function hintLines(text: string, hint: string): string[] {
 
 export function hintCandidates(text: string, schema: NamedSchema, hint: string, enumValues?: readonly string[]): string[] {
   if (schema === 'alphanum_code') {
-    const re = new RegExp(`${escapeRe(hint).replace(/\\? /g, '[\\s_-]+')}\\W{0,5}([A-Za-z0-9_-]{1,32})\\b`, 'gi');
+    const tokens = hint.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+    const pattern = tokens.map(escapeRe).join('[\\s_-]+');
+    const re = new RegExp(`${pattern}\\W{0,5}([A-Za-z0-9_-]{1,32})\\b`, 'gi');
     return [...text.matchAll(re)].map((m) => m[1]!);
   }
   return hintLines(text, hint).flatMap((line) => findCandidates(line, schema, enumValues));
