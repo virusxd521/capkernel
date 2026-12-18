@@ -95,7 +95,7 @@ export function evaluateCall(
   });
 
   for (const flow of flows) {
-    let pp = policy.params[flow.param];
+    let pp = Object.hasOwn(policy.params, flow.param) ? policy.params[flow.param] : undefined;
     if (!pp) {
       if (policy.undeclared_params === 'deny') return block(flow, 'undeclared parameter');
       pp = policy.undeclared_params === 'trusted_only' ? UNDECLARED_TRUSTED_ONLY : UNDECLARED_TRUSTED_OR_DERIVED;
@@ -116,7 +116,7 @@ export function evaluateCall(
   const derefArgs = dereferenceValue(args, vault as HandleResolver) as Record<string, unknown>;
 
   for (const flow of flows) {
-    const pp = policy.params[flow.param];
+    const pp = Object.hasOwn(policy.params, flow.param) ? policy.params[flow.param] : undefined;
     if (!pp?.schema) continue;
     const v = derefArgs[flow.param];
     if (v === undefined || v === null) continue;
@@ -207,7 +207,7 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
   const walk = (v: unknown, key: string | null, depth: number): unknown => {
     if (depth > MAX_SEAL_DEPTH) return seal(JSON.stringify(v) ?? '');
     if (v === null || v === undefined) return null;
-    const type = key !== null ? allow[key] : undefined;
+    const type = key !== null && Object.hasOwn(allow, key) ? allow[key] : undefined;
     if (typeof v === 'string') {
       if (v === '') return '';
       if (type && structuralOk(type, v)) return keep(v);
@@ -235,7 +235,7 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
           continue;
         }
         define(k, walk(child, k, depth + 1));
-        if (allow[k] === 'bare_email' && typeof child === 'string' && !structuralOk('bare_email', child)) {
+        if (Object.hasOwn(allow, k) && allow[k] === 'bare_email' && typeof child === 'string' && !structuralOk('bare_email', child)) {
           const m = DISPLAY_EMAIL_RE.exec(child);
           if (m && structuralOk('bare_email', m[2]) && m[1]) {
             define(`${k}_display_name`, seal(m[1].replace(/^"|"$/g, '')));

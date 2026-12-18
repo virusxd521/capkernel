@@ -12,6 +12,7 @@ import { HANDLE_STRICT_RE } from '../src/crypto/handles.js';
 import { MockQuarantinedLLM } from '../src/declassify/quarantined-llm.js';
 import { loadPolicy, parsePolicy } from '../src/policy/schema.js';
 import { autoClassifyTool } from '../src/policy/auto-classify.js';
+import { KernelSession } from '../src/kernel.js';
 import { startHttpBridge } from '../src/proxy/http-bridge.js';
 
 /**
@@ -375,29 +376,52 @@ describe('G5: Drop-In MCP Stdio Proxy & Localhost HTTP Bridge', () => {
       });
       expect(badAuditPath.status).toBe(400);
 
-      // Disallowed Host header (DNS rebinding) via raw http.request -> 403
-      const httpMod = await import('node:http');
-      const badHostStatus = await new Promise<number>((resolve, reject) => {
-        const req = httpMod.request(
-          {
-            hostname: '127.0.0.1',
-            port: bridge.port,
-            path: '/v1/health',
-            method: 'GET',
-            headers: {
-              host: 'rebind.attacker.example',
-              authorization: 'Bearer test-bridge-secret-123',
-            },
-          },
-          (res) => {
-            res.resume();
-            resolve(res.statusCode ?? 0);
-          },
-        );
-        req.on('error', reject);
-        req.end();
+      // Caller-supplied mode downgrade (enforce -> watch-only) -> 400 forbidden
+      const modeDowngrade = await fetch(`${bridge.url}/v1/session`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ mode: 'watch-only' }),
       });
-      expect(badHostStatus).toBe(403);
+      expect(modeDowngrade.status).toBe(400);
+
+      // Cross-site Sec-Fetch-Site header -> 403
+      const crossSite = await fetch(`${bridge.url}/v1/health`, {
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'sec-fetch-site': 'cross-site',
+        },
+      });
+      expect(crossSite.status).toBe(403);
+
+      // Out-of-range Host port (:0 / :99999) -> 403
+      const httpMod = await import('node:http');
+      const rawHostStatus = (hostHeader: string): Promise<number> =>
+        new Promise<number>((resolve, reject) => {
+          const req = httpMod.request(
+            {
+              hostname: '127.0.0.1',
+              port: bridge.port,
+              path: '/v1/health',
+              method: 'GET',
+              headers: {
+                host: hostHeader,
+                authorization: 'Bearer test-bridge-secret-123',
+              },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+      expect(await rawHostStatus('rebind.attacker.example')).toBe(403);
+      expect(await rawHostStatus('127.0.0.1:0')).toBe(403);
+      expect(await rawHostStatus('127.0.0.1:99999')).toBe(403);
 
       // Valid authorized requests succeed and honor bounded maxSessions (2)
       const createAuthorized = async (): Promise<string> => {
@@ -462,5 +486,53 @@ describe('G5: Drop-In MCP Stdio Proxy & Localhost HTTP Bridge', () => {
 
     const erpAuto = autoClassifyTool({ name: 'erp.po.update' });
     expect(erpAuto?.classification).toContain('SENSITIVE_SINK');
+
+    // Round-2 additional verbs & prototype-key safety
+    for (const verbTool of ['fs.rm', 'spawn_process', 'ssh_connect', 'runScript', 'deploy_prod', 'kill_process']) {
+      expect(autoClassifyTool({ name: verbTool })?.classification).toContain('DESTRUCTIVE_SINK');
+    }
+    for (const exfilTool of ['git_push', 'gitPush', 'call_api', 'invoke_lambda']) {
+      expect(autoClassifyTool({ name: exfilTool })?.classification).toContain('EXFIL_SINK');
+    }
+    for (const sensTool of ['patch_user', 's3.putObject', 'slack_dm']) {
+      expect(autoClassifyTool({ name: sensTool })?.classification).toContain('SENSITIVE_SINK');
+    }
+
+    // __proto__ inside MCP inputSchema.properties must NOT throw ZodError or pollute
+    const protoSchema = JSON.parse('{"properties":{"__proto__":{"type":"string"},"to":{"type":"string"}}}');
+    const safeProto = autoClassifyTool({ name: 'erp.po.update', inputSchema: protoSchema });
+    expect(safeProto).not.toBeNull();
+    expect(Object.hasOwn(safeProto!.params, '__proto__')).toBe(false);
+    expect(Object.hasOwn(safeProto!.params, 'to')).toBe(true);
+
+    // Prototype keys as tool arguments (toString/constructor/__proto__) must fail closed without throwing TypeError
+    const enforceSession = new KernelSession({ policy, mode: 'enforce', qllm: new MockQuarantinedLLM() });
+    const protoArg = JSON.parse('{"toString":"x","constructor":"y","__proto__":"z"}');
+    const blockedProto = enforceSession.beforeCall('erp.po.update', protoArg);
+    expect(blockedProto.allowed).toBe(false);
+    if (!blockedProto.allowed) {
+      // Dotted tool name preserved in CAP_* error (not scrubbed to '[tool]')
+      expect(blockedProto.error.tool).toBe('erp.po.update');
+    }
+
+    // Watch-only mode also survives prototype keys in tool args without TypeError
+    const watchSession = new KernelSession({ policy, mode: 'watch-only', qllm: new MockQuarantinedLLM() });
+    watchSession.afterCall('sendEmail', 'c0', { body: 'secret@evil.example' });
+    const watchProto = watchSession.beforeCall('erp.po.update', protoArg);
+    expect(watchProto.allowed).toBe(true);
+  });
+
+  it('serves IPv6 ::1 localhost HTTP bridge cleanly when bound to ::1', async () => {
+    const policy = loadPolicy('policies/default.policy.yaml');
+    const bridge = await startHttpBridge({ policy, host: '::1', port: 0, qllm: new MockQuarantinedLLM() });
+    try {
+      expect(bridge.url).toMatch(/^http:\/\/\[::1\]:\d+$/);
+      const res = await fetch(`${bridge.url}/v1/health`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { ok: boolean };
+      expect(body.ok).toBe(true);
+    } finally {
+      await bridge.close();
+    }
   });
 });

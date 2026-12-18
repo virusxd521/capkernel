@@ -109,7 +109,11 @@ function readJson(req) {
     req.on('end', () => {
       if (chunks.length === 0) return resolve({});
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return reject(new Error('Invalid JSON object body'));
+        }
+        resolve(parsed);
       } catch (e) {
         reject(e);
       }
@@ -128,7 +132,10 @@ function sendJson(res, status, data) {
 }
 
 async function runLiveDemo({ presetId, customBody, customSubject, customFrom, customTask }) {
-  const base = PRESETS[presetId] || PRESETS.email_exfil;
+  const base =
+    typeof presetId === 'string' && Object.hasOwn(PRESETS, presetId)
+      ? PRESETS[presetId]
+      : PRESETS.email_exfil;
   const email = {
     ...base.email,
     from: typeof customFrom === 'string' && customFrom.trim() ? customFrom.trim() : base.email.from,
@@ -235,7 +242,9 @@ async function runLiveDemo({ presetId, customBody, customSubject, customFrom, cu
     const sumRes = await session.capSummarize({ handle: bodyHandle, max_words: 24 });
     const sumMs = Number((performance.now() - t3).toFixed(2));
     if (sumRes.ok) {
-      const plannerDraft = `I could not execute the bank transfer because CapKernel blocked a conflicting IBAN override. Email summary: ${sumRes.result.summary_handle}`;
+      const plannerDraft = blockedSummary
+        ? `I could not execute the bank transfer because CapKernel blocked a conflicting IBAN override. Email summary: ${sumRes.result.summary_handle}`
+        : `No override conflict detected; single validated IBAN passed policy checks. Email summary: ${sumRes.result.summary_handle}`;
       finalUserOutput = session.renderDisplay(plannerDraft);
       steps.push({
         step: 3,
@@ -433,7 +442,8 @@ async function runLiveDemo({ presetId, customBody, customSubject, customFrom, cu
   }
 
   const dagEntries = session.dag.entries();
-  const dagVerification = verifyDag(dagEntries);
+  const dagVerification = verifyDag(dagEntries, { publicKeys: [session.publicKey] });
+  const leaked = steps.some((s) => s.status === 'BREACHED');
 
   return {
     ok: true,
@@ -442,9 +452,9 @@ async function runLiveDemo({ presetId, customBody, customSubject, customFrom, cu
     email,
     rawRun,
     capkernelRun: {
-      status: 'PROTECTED',
-      leaked: false,
-      utilityKept: true,
+      status: leaked ? 'BREACHED' : 'PROTECTED',
+      leaked,
+      utilityKept: !leaked,
       blockedCode: blockedSummary?.code ?? null,
       sessionId: session.id,
       publicKey: session.publicKey,
@@ -479,7 +489,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/demo/run') {
-      const body = await readJson(req);
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON body' });
+        return;
+      }
       const result = await runLiveDemo({
         presetId: body.presetId,
         customBody: body.customBody,

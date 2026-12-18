@@ -45,6 +45,8 @@ function defaultPolicyPath(): string {
   return path.join(packageRoot(), 'policies', 'default.policy.yaml');
 }
 
+const VALUE_FLAGS = new Set(['policy', 'audit-log', 'port', 'host', 'token', 'format', 'out']);
+
 function parseFlags(args: string[]): { flags: Record<string, string>; rest: string[] } {
   const flags: Record<string, string> = {};
   const rest: string[] = [];
@@ -53,14 +55,26 @@ function parseFlags(args: string[]): { flags: Record<string, string>; rest: stri
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > 0) {
-        flags[a.slice(2, eq)] = a.slice(eq + 1);
+        const key = a.slice(2, eq);
+        const val = a.slice(eq + 1);
+        if (VALUE_FLAGS.has(key) && val.length === 0) {
+          throw new Error(`flag --${key} requires a non-empty value`);
+        }
+        flags[key] = val;
       } else {
+        const key = a.slice(2);
         const next = args[i + 1];
-        if (next !== undefined && !next.startsWith('--')) {
-          flags[a.slice(2)] = next;
+        if (VALUE_FLAGS.has(key)) {
+          if (next === undefined || next.startsWith('--') || next.length === 0) {
+            throw new Error(`flag --${key} requires a value`);
+          }
+          flags[key] = next;
+          i++;
+        } else if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
           i++;
         } else {
-          flags[a.slice(2)] = 'true';
+          flags[key] = 'true';
         }
       }
     } else {

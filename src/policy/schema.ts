@@ -8,7 +8,6 @@ import { z } from 'zod';
 import { ENUM_VALUE_RE, MAX_ENUM_VALUES, NAMED_SCHEMAS } from './named-schemas.js';
 
 export const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
-export const SNAKE_CASE_TOOL_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export const ClassificationZ = z.enum([
   'UNTRUSTED_SOURCE',

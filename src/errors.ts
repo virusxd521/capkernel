@@ -52,7 +52,7 @@ const REASON_RE = /^[a-z0-9_ ,.:/()-]{0,120}$/i;
 /** Defensive scrub: reasons must be short fixed vocabulary strings. */
 export function capError(e: CapError): CapError {
   const out: CapError = { code: e.code, reason: REASON_RE.test(e.reason) ? e.reason : 'blocked' };
-  if (e.tool !== undefined) out.tool = /^[a-zA-Z0-9_-]{1,64}$/.test(e.tool) ? e.tool : '[tool]';
+  if (e.tool !== undefined) out.tool = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(e.tool) ? e.tool : '[tool]';
   if (e.param !== undefined) out.param = /^[A-Za-z0-9_.-]{1,64}$/.test(e.param) ? e.param : '[param]';
   if (e.label !== undefined) out.label = e.label;
   if (e.schema !== undefined) out.schema = e.schema;

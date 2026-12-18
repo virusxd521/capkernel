@@ -218,7 +218,7 @@ export class KernelSession implements LadderContext {
       let matchedValue = false;
 
       for (const [param, val] of Object.entries(passArgs)) {
-        const pp = tp.params[param];
+        const pp = Object.hasOwn(tp.params, param) ? tp.params[param] : undefined;
         const checksParam = isRiskySink || (pp !== undefined && blocksDerivedLiterals(pp));
         if (!checksParam) continue;
         const strings = collectParamStrings(val);

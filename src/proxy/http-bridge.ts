@@ -69,20 +69,46 @@ function normalizeHostHeader(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return null;
+  const validPort = (p: string): boolean => {
+    if (!/^\d{1,5}$/.test(p)) return false;
+    const n = Number(p);
+    return n >= 1 && n <= 65535;
+  };
   if (trimmed.startsWith('[')) {
     const end = trimmed.indexOf(']');
     if (end < 0) return null;
     const rest = trimmed.slice(end + 1);
-    if (rest && !/^:\d{1,5}$/.test(rest)) return null;
+    if (rest && (!rest.startsWith(':') || !validPort(rest.slice(1)))) return null;
     return trimmed.slice(0, end + 1);
   }
   const colon = trimmed.indexOf(':');
   if (colon >= 0) {
-    const portPart = trimmed.slice(colon + 1);
-    if (!/^\d{1,5}$/.test(portPart)) return null;
+    if (!validPort(trimmed.slice(colon + 1))) return null;
     return trimmed.slice(0, colon);
   }
   return trimmed;
+}
+
+function hasDuplicateHostHeader(rawHeaders: readonly string[]): boolean {
+  let count = 0;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    if (rawHeaders[i]?.toLowerCase() === 'host') {
+      count++;
+      if (count > 1) return true;
+    }
+  }
+  return false;
+}
+
+function formatUrlHost(host: string): string {
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+}
+
+function isBlockedFetchSite(raw: string | string[] | undefined): boolean {
+  if (raw === undefined) return false;
+  const val = (Array.isArray(raw) ? raw.join(',') : raw).trim().toLowerCase();
+  if (!val) return false;
+  return val !== 'same-origin' && val !== 'none';
 }
 
 function isAllowedHostHeader(rawHost: string | undefined, bindHost: string): boolean {
@@ -144,13 +170,18 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (!isAllowedHostHeader(req.headers.host, host)) {
+      if (hasDuplicateHostHeader(req.rawHeaders) || !isAllowedHostHeader(req.headers.host, host)) {
         sendJson(res, 403, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'disallowed host header' }) });
         return;
       }
 
       if (typeof req.headers.origin === 'string' && req.headers.origin.length > 0) {
         sendJson(res, 403, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'browser origin header rejected' }) });
+        return;
+      }
+
+      if (isBlockedFetchSite(req.headers['sec-fetch-site'])) {
+        sendJson(res, 403, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'cross-site browser request rejected' }) });
         return;
       }
 
@@ -163,7 +194,8 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
         }
       }
 
-      const url = new URL(req.url ?? '/', `http://${host}`);
+      const urlHost = formatUrlHost(host);
+      const url = new URL(req.url ?? '/', `http://${urlHost}`);
       if (req.method === 'GET' && url.pathname === '/v1/health') {
         sendJson(res, 200, {
           ok: true,
@@ -186,18 +218,17 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
       const body = await readJsonBody(req);
 
       if (url.pathname === '/v1/session') {
-        if (body.policy_path !== undefined || body.audit_log_path !== undefined) {
+        if (body.policy_path !== undefined || body.audit_log_path !== undefined || body.mode !== undefined) {
           sendJson(res, 400, {
             ok: false,
             error: capError({
               code: 'CAP_BAD_REQUEST',
-              reason: 'caller-supplied policy_path and audit_log_path are forbidden; configure via server startup flags',
+              reason: 'policy_path, audit_log_path, and mode are pinned by server startup flags',
             }),
           });
           return;
         }
-        const mode: KernelMode =
-          body.mode === 'watch-only' || body.mode === 'enforce' ? body.mode : (opts.mode ?? 'enforce');
+        const mode: KernelMode = opts.mode ?? 'enforce';
         const session = new KernelSession({
           policy: opts.policy,
           mode,
@@ -205,7 +236,10 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
           ...(opts.qllm ? { qllm: opts.qllm } : {}),
         });
         if (Array.isArray(body.discovered_tools)) {
-          session.registerDiscoveredTools(body.discovered_tools as McpToolDescriptor[]);
+          const validTools = body.discovered_tools.filter(
+            (t): t is McpToolDescriptor => Boolean(t && typeof t === 'object' && !Array.isArray(t) && typeof (t as { name?: unknown }).name === 'string'),
+          );
+          session.registerDiscoveredTools(validTools);
         }
         if (sessions.size >= maxSessions) {
           const oldestKey = sessions.keys().next().value;
@@ -258,7 +292,7 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
 
       if (url.pathname === '/v1/cap-extract') {
         const payload =
-          body.arguments && typeof body.arguments === 'object'
+          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
             ? body.arguments
             : {
                 handle: body.handle,
@@ -273,7 +307,7 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
 
       if (url.pathname === '/v1/cap-summarize') {
         const payload =
-          body.arguments && typeof body.arguments === 'object'
+          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
             ? body.arguments
             : { handle: body.handle, max_words: body.max_words };
         const r = await session.capSummarize(payload);
@@ -289,7 +323,11 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
       }
 
       sendJson(res, 404, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'unknown endpoint' }) });
-    } catch {
+    } catch (err) {
+      if (!(err instanceof SyntaxError) && !(err instanceof Error && err.message === 'CAP_BAD_REQUEST')) {
+        const name = err instanceof Error ? err.name : 'Error';
+        process.stderr.write(`[capkernel:serve] unexpected error (${name})\n`);
+      }
       sendJson(res, 400, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'malformed request' }) });
     }
   });
@@ -307,7 +345,7 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
     server,
     host,
     port: addr.port,
-    url: `http://${host}:${addr.port}`,
+    url: `http://${formatUrlHost(host)}:${addr.port}`,
     getSession: (id) => sessions.get(id),
     close: () =>
       new Promise<void>((resolve) => {

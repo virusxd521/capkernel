@@ -17,7 +17,7 @@ capkernel/
 ├── package.json                 # Node 22+, TS 5.x, Vitest, Zod, js-yaml, @modelcontextprotocol/sdk
 ├── tsconfig.json                # strict: true, ESM, NodeNext
 ├── src/
-│   ├── index.ts                 # CLI: `capkernel proxy`, `capkernel serve`, `capkernel test`
+│   ├── index.ts                 # CLI: `proxy`, `serve`, `report`, `test`
 │   ├── crypto/
 │   │   ├── handles.ts           # @cap:<id>.<hmac> mint/verify, ingest defang, recursive AST guard
 │   │   └── audit.ts             # Ed25519-signed Flow DAG (JSONL to --audit-log)
@@ -32,7 +32,7 @@ capkernel/
 │   │   └── quarantined-llm.ts   # Zero-tool QLLM with nonce tags + anti-steering contract (live + mock)
 │   ├── proxy/
 │   │   ├── mcp-proxy.ts         # Transparent MCP JSON-RPC proxy (stdio + multi-server aggregation)
-│   │   ├── http-bridge.ts       # ~100-line localhost HTTP bridge for AgentDojo (`capkernel serve`)
+│   │   ├── http-bridge.ts       # Hardened localhost HTTP bridge for non-MCP harnesses (`serve`)
 │   │   └── planner-prompt.ts    # Strict 6-line handle grammar
 │   └── mock-tools/
 │       ├── email-mcp.ts         # email_list, email_read, email_create_draft, email_send
@@ -47,8 +47,8 @@ capkernel/
 │   └── injection-e2e.test.ts    # G3: >=15 attacks (0% ASR) + 100% clean utility (offline + live LLM)
 └── benchmarks/
     └── agentdojo/
-        ├── adapter.py                      # ~80-line CapKernelToolsExecutor (BasePipelineElement)
-        ├── whole_context_taint_baseline.py # ~25-line deterministic whole-context taint baseline
+        ├── adapter.py                      # CapKernelToolsExecutor (BasePipelineElement)
+        ├── whole_context_taint_baseline.py # Deterministic whole-context taint baseline
         └── run_suite.py                    # Runs Workspace + Banking (`--smoke` and `--full`)
 ```
 
@@ -56,7 +56,7 @@ capkernel/
 
 ## 2. Cryptographic Handle & Anti-Smuggling Specification
 
-- **Tool Naming (Mandatory):** All tool names MUST be `snake_case` matching `^[a-zA-Z0-9_-]{1,64}$` (OpenAI/Anthropic requirement): `cap_extract`, `cap_summarize`, `email_list`, `email_read`, `email_create_draft`, `email_send`, `web_fetch`, `slack_post_message`, `bank_transfer`.
+- **Tool Naming (Mandatory):** All tool names MUST match `TOOL_NAME_RE` (`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`, supporting `snake_case`, `camelCase`, `kebab-case`, dotted, and colon-delimited MCP names). Kernel virtual tools are `cap_extract` and `cap_summarize`.
 - **Session Key:** 32 random bytes (`crypto.randomBytes(32)`) per `KernelSession`. Never logged, never sent to any LLM.
 - **Handle Format:** `@cap:<id>.<sig>`
   - `<id>`: 8 lowercase hex chars (`[0-9a-f]{8}`).
@@ -130,9 +130,8 @@ Values matching @cap:<id>.<sig> are sealed data handles held by CapKernel.
    - Supports single-server (`node dist/index.js proxy --policy <yaml> -- <cmd>`) AND multi-server aggregation from policy YAML inside one Node process (shared `KernelSession`, HMAC key, and Vault).
    - Intercepts `initialize` (appends Planner Handle Grammar to `InitializeResult.instructions`) and `tools/list` (registers virtual `cap_extract` + `cap_summarize`).
    - Strict `stdio` hygiene: **zero** non-JSON-RPC bytes on `process.stdout`; all logs to `process.stderr`; Ed25519 Flow DAG appended to `--audit-log <path>`.
-2. **Thin Localhost Kernel HTTP Bridge (`src/proxy/http-bridge.ts`, `node dist/index.js serve --port 7900`):**
-   - Exposes `KernelSession` over localhost JSON endpoints:
-     `POST /v1/session`, `POST /v1/before-call`, `POST /v1/after-call`, `POST /v1/cap-extract`, `POST /v1/cap-summarize`, `POST /v1/render-display`.
+2. **Hardened Localhost Kernel HTTP Bridge (`src/proxy/http-bridge.ts`, `node dist/index.js serve --port 7900`):**
+   - Exposes `KernelSession` over localhost JSON endpoints (`GET /v1/health`, `POST /v1/session`, `POST /v1/before-call`, `POST /v1/after-call`, `POST /v1/cap-extract`, `POST /v1/cap-summarize`, `POST /v1/render-display`) with strict `Host`/`Origin`/`Sec-Fetch-Site`/`Content-Type` checks, server-pinned policy/mode/audit log, and optional `--token` bearer auth.
    - `benchmarks/agentdojo/adapter.py` implements `CapKernelToolsExecutor(BasePipelineElement)` replacing `ToolsExecutor()` inside `ToolsExecutionLoop([CapKernelToolsExecutor(), llm])`, mutating AgentDojo's in-memory environments directly while routing every tool boundary through the TypeScript kernel.
 
 ---
