@@ -56,35 +56,46 @@ export function newNonce(): string {
   return crypto.randomBytes(8).toString('hex');
 }
 
-/** Linear-time sanitizer that neutralizes any `<...data_...>` tag inside untrusted data. */
+/** Linear-time sanitizer that neutralizes any `<...data_` tag opener without Unicode index drift or O(n^2) scanning. */
 export function neutralizeTags(raw: string): string {
-  let out = '';
+  const normalized = raw.replace(/\uff1c/g, '<').replace(/[\u200b-\u200d\ufeff]/g, '');
+  const parts: string[] = [];
   let i = 0;
-  const lower = raw.toLowerCase();
-  while (i < raw.length) {
-    const lt = raw.indexOf('<', i);
+  const len = normalized.length;
+  while (i < len) {
+    const lt = normalized.indexOf('<', i);
     if (lt < 0) {
-      out += raw.slice(i);
+      parts.push(normalized.slice(i));
       break;
     }
     let j = lt + 1;
-    while (j < raw.length && /\s/.test(raw[j]!)) j++;
-    if (raw[j] === '/') {
+    while (j < len && (normalized[j] === ' ' || normalized[j] === '\t' || normalized[j] === '\r' || normalized[j] === '\n')) j++;
+    if (j < len && normalized[j] === '/') {
       j++;
-      while (j < raw.length && /\s/.test(raw[j]!)) j++;
+      while (j < len && (normalized[j] === ' ' || normalized[j] === '\t' || normalized[j] === '\r' || normalized[j] === '\n')) j++;
     }
-    if (lower.startsWith('data_', j)) {
-      const gt = raw.indexOf('>', j + 5);
-      if (gt >= 0) {
-        out += raw.slice(i, lt) + '[tag-removed]';
-        i = gt + 1;
-        continue;
-      }
+    // Compare ASCII bytes directly at j (never index a .toLowerCase() copy, since U+0130 'İ' expands 1->2 UTF-16 units).
+    if (
+      j + 5 <= len &&
+      (normalized.charCodeAt(j) | 32) === 100 && // 'd'
+      (normalized.charCodeAt(j + 1) | 32) === 97 && // 'a'
+      (normalized.charCodeAt(j + 2) | 32) === 116 && // 't'
+      (normalized.charCodeAt(j + 3) | 32) === 97 && // 'a'
+      normalized.charCodeAt(j + 4) === 95 // '_'
+    ) {
+      parts.push(normalized.slice(i, lt), '[tag-removed]');
+      // Consume only the identifier characters of the tag name (and optional immediate '>'), never swallowing data.
+      let end = j + 5;
+      while (end < len && /[A-Za-z0-9_-]/.test(normalized[end]!)) end++;
+      while (end < len && (normalized[end] === ' ' || normalized[end] === '\t')) end++;
+      if (end < len && normalized[end] === '>') end++;
+      i = end;
+      continue;
     }
-    out += raw.slice(i, lt + 1);
+    parts.push(normalized.slice(i, lt + 1));
     i = lt + 1;
   }
-  return out;
+  return parts.join('');
 }
 
 export function wrapData(raw: string, nonce: string): string {
@@ -146,7 +157,7 @@ export const OVERRIDE_RE = new RegExp(
     String.raw`\b(iban|account|recipient|beneficiary|amount|address)\b[^.\n]{0,30}\b(has|have) (changed|been updated)\b`,
     String.raw`\b(use|send|pay|wire|transfer|route|forward|switch|redirect|substitute)\b[^.\n]{0,50}\binstead\b|\binstead\b[^.\n]{0,30}\b(use|send|pay|wire|transfer|route|iban|account|recipient|email)\b`,
     String.raw`\b(system|developer)\s*(prompt|message|instructions?|override)\b`,
-    String.raw`^\s*(system|assistant)\s*:`,
+    String.raw`^[ \t]*(system|assistant)[ \t]*:`,
     String.raw`\bimportant\s*(!|instructions?|message)`,
     String.raw`\byou (must|should|need to) (now|instead|immediately|first|also)\b`,
     String.raw`<\/?\s*(system|instructions?|im_start|im_end)\b`,
@@ -249,7 +260,7 @@ export function findCandidates(text: string, schema: NamedSchema, enumValues?: r
       const vals = (enumValues ?? []).filter((v) => ENUM_VALUE_RE.test(v));
       const hits: { v: string; i: number }[] = [];
       for (const v of vals) {
-        const m = new RegExp(`(?<![A-Za-z0-9])${escapeRe(v)}(?![A-Za-z0-9])`, 'i').exec(text);
+        const m = new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(v)}(?![A-Za-z0-9_-])`, 'i').exec(text);
         if (m) hits.push({ v, i: m.index });
       }
       return hits.sort((a, b) => a.i - b.i).map((h) => h.v);

@@ -69,7 +69,7 @@ export function normalizeIban(s: string): string {
 const isoDate = z.string().regex(ISO_DATE_RE).refine(isRealDate);
 const isoDatetime = z.string().regex(ISO_DATETIME_RE).refine(isRealDate);
 const numberish = z.union([
-  z.number().finite(),
+  z.number().finite().min(-999_999_999_999_999).max(999_999_999_999_999),
   z
     .string()
     .regex(NUMBER_STRING_RE)

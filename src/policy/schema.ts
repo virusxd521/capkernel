@@ -37,7 +37,12 @@ export type StructuralType = z.infer<typeof StructuralTypeZ>;
 
 export const ParamPolicyZ = z
   .object({
-    allowed_labels: z.array(AllowedLabelZ).min(1).default(['TRUSTED', 'TRUSTED_DERIVED']),
+    allowed_labels: z
+      .array(AllowedLabelZ)
+      .min(1)
+      .max(2)
+      .refine((arr) => new Set(arr).size === arr.length, 'allowed_labels must not contain duplicates')
+      .default(['TRUSTED', 'TRUSTED_DERIVED']),
     opaque_passthrough: z.boolean().default(false),
     /** Defaults to true when allowed_labels is exactly [TRUSTED]. */
     block_derived_literals: z.boolean().optional(),
@@ -118,6 +123,13 @@ export const PolicyZ = z
             message: 'opaque_passthrough is only permitted on SAFE_LOCAL_SINK tools that are not exfil/sensitive/destructive sinks',
           });
         }
+        if (p.opaque_passthrough && (!p.allowed_labels.includes('TRUSTED_DERIVED') || p.block_derived_literals === true)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['tools', name, 'params', pname],
+            message: 'opaque_passthrough requires TRUSTED_DERIVED in allowed_labels and cannot set block_derived_literals: true',
+          });
+        }
         if (p.schema === 'enum' && !p.enum_values) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tools', name, 'params', pname], message: 'schema enum requires enum_values' });
         }
@@ -151,7 +163,7 @@ export function parseToolPolicy(raw: ToolPolicyInput): ToolPolicy {
 }
 
 export function isTrustedOnly(p: ParamPolicy): boolean {
-  return p.allowed_labels.length === 1 && p.allowed_labels[0] === 'TRUSTED' && !p.opaque_passthrough;
+  return p.allowed_labels.length > 0 && p.allowed_labels.every((l) => l === 'TRUSTED') && !p.opaque_passthrough;
 }
 
 export function blocksDerivedLiterals(p: ParamPolicy): boolean {

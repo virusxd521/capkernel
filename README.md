@@ -101,4 +101,4 @@ Run the offline test suite (handles, lattice policy, 18 scripted injection smoke
 npm test
 ```
 
-**Status note:** Current tests (`52/52` passing) are offline unit, proxy, HTTP bridge hardening, ReDoS/bypass security, and scripted smoke tests. Live-LLM AgentDojo benchmark numbers against the real CaMeL and Microsoft FIDES implementations are not published yet.
+**Status note:** Current tests (`56/56` passing) are offline unit, proxy, HTTP bridge hardening, red-team ReDoS/bypass security, and scripted smoke tests. Live-LLM AgentDojo benchmark numbers against the real CaMeL and Microsoft FIDES implementations are not published yet.

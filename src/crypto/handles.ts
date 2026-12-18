@@ -141,8 +141,12 @@ export type GuardSuccess = {
   params: Map<string, ParamFlow>;
 };
 
+const MAX_ARG_NODES = 10_000;
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -160,12 +164,14 @@ export function guardArguments(args: unknown, resolver: HandleResolver): GuardSu
     return { ok: false, code: 'CAP_BAD_REQUEST', param: null, reason: 'arguments must be a JSON object' };
   }
   const params = new Map<string, ParamFlow>();
+  const state = { nodes: 0, active: new WeakSet<object>() };
+  state.active.add(args);
   for (const param of Object.keys(args)) {
     if (hasHandleMarker(param)) {
       return { ok: false, code: 'CAP_INVALID_HANDLE', param: null, reason: 'handle in argument key' };
     }
     const flow: ParamFlow = { param, label: 'TRUSTED', refs: [], strings: [] };
-    const failure = walkParam(args[param], param, flow, resolver, 0);
+    const failure = walkParam(args[param], param, flow, resolver, 1, state);
     if (failure) return failure;
     flow.label = joinLabels('TRUSTED', ...flow.refs.map((r) => r.label));
     params.set(param, flow);
@@ -179,38 +185,64 @@ function walkParam(
   flow: ParamFlow,
   resolver: HandleResolver,
   depth: number,
+  state: { nodes: number; active: WeakSet<object> },
 ): GuardFailure | null {
   if (depth > MAX_ARG_DEPTH) {
     return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'arguments nested too deeply' };
+  }
+  if (++state.nodes > MAX_ARG_NODES) {
+    return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'arguments exceed node limit' };
   }
   if (typeof value === 'string') {
     flow.strings.push(value);
     return scanString(value, param, flow, resolver);
   }
-  if (typeof value === 'number' && Number.isFinite(value)) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'non-finite number in arguments' };
+    }
     flow.strings.push(String(value));
     return null;
   }
+  if (typeof value === 'boolean' || value === null || value === undefined) {
+    return null;
+  }
   if (Array.isArray(value)) {
-    for (const item of value) {
-      const f = walkParam(item, param, flow, resolver, depth + 1);
-      if (f) return f;
+    if (state.active.has(value)) {
+      return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'cyclic arguments rejected' };
     }
+    state.active.add(value);
+    for (const item of value) {
+      const f = walkParam(item, param, flow, resolver, depth + 1, state);
+      if (f) {
+        state.active.delete(value);
+        return f;
+      }
+    }
+    state.active.delete(value);
     return null;
   }
   if (isPlainObject(value)) {
+    if (state.active.has(value)) {
+      return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'cyclic arguments rejected' };
+    }
+    state.active.add(value);
     for (const key of Object.keys(value)) {
       if (hasHandleMarker(key)) {
+        state.active.delete(value);
         return { ok: false, code: 'CAP_INVALID_HANDLE', param, reason: 'handle in object key' };
       }
       flow.strings.push(key);
-      const f = walkParam(value[key], param, flow, resolver, depth + 1);
-      if (f) return f;
+      const f = walkParam(value[key], param, flow, resolver, depth + 1, state);
+      if (f) {
+        state.active.delete(value);
+        return f;
+      }
     }
+    state.active.delete(value);
     return null;
   }
-  // boolean | null: no handles or derived literals possible.
-  return null;
+  return { ok: false, code: 'CAP_BAD_REQUEST', param, reason: 'unsupported value type in arguments' };
 }
 
 function scanString(s: string, param: string, flow: ParamFlow, resolver: HandleResolver): GuardFailure | null {

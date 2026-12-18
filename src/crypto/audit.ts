@@ -57,16 +57,41 @@ export type DagEntryInput = Omit<DagEntryBody, 'v' | 'session_id' | 'seq' | 'ts'
 
 const GENESIS = '0'.repeat(64);
 const ED25519_SIG_B64_RE = /^[A-Za-z0-9+/]{86}==$/;
+const MAX_CANONICAL_DEPTH = 64;
 
-/** Deterministic JSON: object keys sorted recursively. */
-export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonicalJson(item))).join(',')}]`;
+function isCanonicalBase64(s: string): boolean {
+  if (!s || /\s/.test(s)) return false;
+  try {
+    return Buffer.from(s, 'base64').toString('base64') === s;
+  } catch {
+    return false;
+  }
+}
+
+/** Deterministic JSON: object keys sorted recursively with bounded depth. */
+export function canonicalJson(value: unknown, depth = 0): string {
+  if (depth > MAX_CANONICAL_DEPTH) throw new Error('CAP_AUDIT_DEPTH');
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && Object.is(value, -0)) return '0';
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      parts.push(
+        item === undefined || typeof item === 'function' || typeof item === 'symbol'
+          ? 'null'
+          : canonicalJson(item, depth + 1),
+      );
+    }
+    return `[${parts.join(',')}]`;
+  }
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj)
     .filter((k) => obj[k] !== undefined && typeof obj[k] !== 'function' && typeof obj[k] !== 'symbol')
     .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k], depth + 1)}`).join(',')}}`;
 }
 
 function sha256(s: string): string {
@@ -170,7 +195,16 @@ export function verifyDag(
   }
   const state = new Map<string, { key: KeyObject; prev: string; seq: number }>();
   for (const [i, e] of entries.entries()) {
-    if (!e || typeof e !== 'object' || typeof e.session_id !== 'string' || typeof e.sig !== 'string') {
+    if (
+      !e ||
+      typeof e !== 'object' ||
+      Array.isArray(e) ||
+      typeof e.session_id !== 'string' ||
+      e.session_id.length === 0 ||
+      typeof e.sig !== 'string' ||
+      e.v !== 1 ||
+      typeof e.ts !== 'string'
+    ) {
       errors.push(`entry ${i}: malformed`);
       continue;
     }
@@ -180,6 +214,10 @@ export function verifyDag(
         errors.push(`entry ${i}: session ${e.session_id} does not start with a valid session_start`);
         continue;
       }
+      if (!isCanonicalBase64(e.public_key)) {
+        errors.push(`entry ${i}: non-canonical public_key encoding`);
+        continue;
+      }
       if (opts.publicKeys && !opts.publicKeys.includes(e.public_key)) {
         errors.push(`entry ${i}: session ${e.session_id} public key not trusted`);
         continue;
@@ -187,6 +225,7 @@ export function verifyDag(
       let key: KeyObject;
       try {
         key = publicKeyFromB64(e.public_key);
+        if (key.asymmetricKeyType !== 'ed25519') throw new Error('not ed25519');
       } catch {
         errors.push(`entry ${i}: bad public key`);
         continue;
@@ -194,21 +233,33 @@ export function verifyDag(
       st = { key, prev: GENESIS, seq: 0 };
       state.set(e.session_id, st);
       sessions[e.session_id] = { entries: 0, publicKey: e.public_key, blocked: 0 };
+    } else if (e.type === 'session_start' || e.public_key !== undefined) {
+      errors.push(`entry ${i}: duplicate session_start or unexpected public_key`);
+      continue;
     }
     const { sig, ...body } = e;
+    let bodyCanon: string;
+    let entryCanon: string;
+    try {
+      bodyCanon = canonicalJson(body);
+      entryCanon = canonicalJson(e);
+    } catch {
+      errors.push(`entry ${i}: nesting too deep or non-canonical`);
+      continue;
+    }
     let sigOk = false;
-    if (ED25519_SIG_B64_RE.test(sig)) {
+    if (ED25519_SIG_B64_RE.test(sig) && isCanonicalBase64(sig)) {
       try {
-        sigOk = crypto.verify(null, Buffer.from(canonicalJson(body), 'utf8'), st.key, Buffer.from(sig, 'base64'));
+        sigOk = crypto.verify(null, Buffer.from(bodyCanon, 'utf8'), st.key, Buffer.from(sig, 'base64'));
       } catch {
         sigOk = false;
       }
     }
     if (!sigOk) errors.push(`entry ${i}: bad signature`);
-    if (e.seq !== st.seq) errors.push(`entry ${i}: seq ${e.seq} expected ${st.seq}`);
+    if (e.seq !== st.seq || Object.is(e.seq, -0)) errors.push(`entry ${i}: seq ${e.seq} expected ${st.seq}`);
     if (e.prev !== st.prev) errors.push(`entry ${i}: broken hash chain`);
-    st.prev = sha256(canonicalJson(e));
-    st.seq = e.seq + 1;
+    st.prev = sha256(entryCanon);
+    st.seq++;
     const s = sessions[e.session_id]!;
     s.entries++;
     if (e.type === 'call_blocked' || e.type === 'extract_blocked') s.blocked++;

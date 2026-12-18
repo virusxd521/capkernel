@@ -147,7 +147,9 @@ export function evaluateCall(
 // ------------------------------------------------------------------ default-seal rule
 
 /** Object keys we pass through as-is; anything else is itself sealed. */
-const SAFE_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const SAFE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
+const MAX_UNSEALED_KEYS_PER_OBJ = 64;
+const UNTRUSTED_CONTAINER_KEYS = new Set(['body', 'content', 'payload', 'attachments', 'headers', 'metadata', 'data', 'raw']);
 const MAX_DISPLAY_EMAIL_LEN = 512;
 
 /** Linear-time parser for `"Display Name <user@domain>"` avoiding regex backtracking. */
@@ -215,13 +217,16 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
   };
   const keep = <T>(v: T): T => {
     unsealed++;
+    if (typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v))) {
+      vault.recordDerivedLiteral(v, { kind: 'unsealed_structural', sourceTool: prov.sourceTool });
+    }
     return v;
   };
 
-  const walk = (v: unknown, key: string | null, depth: number): unknown => {
+  const walk = (v: unknown, key: string | null, depth: number, allowStructural: boolean): unknown => {
     if (depth > MAX_SEAL_DEPTH) return seal(JSON.stringify(v) ?? '');
     if (v === null || v === undefined) return null;
-    const type = key !== null && Object.hasOwn(allow, key) ? allow[key] : undefined;
+    const type = allowStructural && key !== null && Object.hasOwn(allow, key) ? allow[key] : undefined;
     if (typeof v === 'string') {
       if (v === '') return '';
       if (type && structuralOk(type, v)) return keep(v);
@@ -236,20 +241,31 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
       if (type && structuralOk(type, v)) return keep(v);
       return seal(String(v));
     }
-    if (Array.isArray(v)) return v.map((item) => walk(item, key, depth + 1));
+    if (Array.isArray(v)) {
+      const childAllow =
+        depth === 0 || (depth === 1 && key !== null && !UNTRUSTED_CONTAINER_KEYS.has(key.toLowerCase()));
+      return v.map((item) => walk(item, key, depth + 1, childAllow));
+    }
     if (typeof v === 'object') {
       const out: Record<string, unknown> = {};
       const define = (k: string, val: unknown): void => {
         Object.defineProperty(out, k, { value: val, enumerable: true, writable: true, configurable: true });
       };
       let sealedKeys = 0;
+      let unsealedKeys = 0;
+      const objAllowsFields = depth === 0 || allowStructural;
       for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
-        if (!SAFE_KEY_RE.test(k) && !(k.length <= 254 && BARE_EMAIL_RE.test(k))) {
-          define(`sealed_key_${sealedKeys++}`, { key: seal(k), value: walk(child, null, depth + 1) });
+        const isAllowlistedKey = objAllowsFields && Object.hasOwn(allow, k);
+        const keySafe = isAllowlistedKey || (SAFE_KEY_RE.test(k) && unsealedKeys < MAX_UNSEALED_KEYS_PER_OBJ);
+        if (!keySafe) {
+          define(`sealed_key_${sealedKeys++}`, { key: seal(k), value: walk(child, null, depth + 1, false) });
           continue;
         }
-        define(k, walk(child, k, depth + 1));
-        if (Object.hasOwn(allow, k) && allow[k] === 'bare_email' && typeof child === 'string' && !structuralOk('bare_email', child)) {
+        unsealedKeys++;
+        const nextAllow = objAllowsFields && Array.isArray(child) && depth === 0 && !UNTRUSTED_CONTAINER_KEYS.has(k.toLowerCase());
+        const fieldAllow = objAllowsFields && !Array.isArray(child) && (typeof child !== 'object' || child === null);
+        define(k, walk(child, k, depth + 1, fieldAllow || nextAllow));
+        if (objAllowsFields && Object.hasOwn(allow, k) && allow[k] === 'bare_email' && typeof child === 'string' && !structuralOk('bare_email', child)) {
           const parsed = parseDisplayEmail(child);
           if (parsed && parsed.displayName) {
             define(`${k}_display_name`, seal(parsed.displayName.replace(/^"|"$/g, '')));
@@ -262,7 +278,7 @@ export function defaultSeal(value: unknown, policy: ToolPolicy, vault: Capabilit
     return seal(String(v));
   };
 
-  return { value: walk(value, null, 0), minted, unsealed };
+  return { value: walk(value, null, 0, true), minted, unsealed };
 }
 
 function defangDeep(v: unknown, depth: number): unknown {

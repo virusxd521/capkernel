@@ -52,9 +52,19 @@ export interface SummarizeSuccess {
 export type LadderResult<T> = { ok: true; result: T } | { ok: false; error: CapError };
 
 /** Schemas where a conflicting candidate set is a steering signal (spec §4 L1). */
-const HIGH_RISK_SCHEMAS: ReadonlySet<NamedSchema> = new Set(['iban', 'email_address']);
+const HIGH_RISK_SCHEMAS: ReadonlySet<NamedSchema> = new Set(['iban', 'email_address', 'number', 'uuid', 'alphanum_code']);
 /** Schemas whose value must literally occur in the source bytes (anti-hallucination grounding). */
-const GROUNDED_SCHEMAS: ReadonlySet<NamedSchema> = new Set(['iban', 'email_address', 'uuid', 'alphanum_code', 'enum']);
+const GROUNDED_SCHEMAS: ReadonlySet<NamedSchema> = new Set([
+  'iban',
+  'email_address',
+  'uuid',
+  'alphanum_code',
+  'enum',
+  'number',
+  'boolean',
+  'iso_date',
+  'iso_datetime',
+]);
 
 const ExtractInputZ = z
   .object({
@@ -110,8 +120,7 @@ function groundedIn(
 ): boolean {
   const v = String(value);
   if (schema === 'iban') {
-    const norm = normalizeIban(v);
-    return findCandidates(raw, 'iban').includes(norm);
+    return findCandidates(raw, 'iban').includes(normalizeIban(v));
   }
   if (schema === 'email_address') {
     return findCandidates(raw, 'email_address').includes(v.toLowerCase());
@@ -122,10 +131,23 @@ function groundedIn(
   if (schema === 'enum') {
     return findCandidates(raw, 'enum', enumValues).some((c) => c.toLowerCase() === v.toLowerCase());
   }
+  if (schema === 'number') {
+    return findCandidates(raw, 'number').includes(String(Number(value)));
+  }
+  if (schema === 'boolean') {
+    return findCandidates(raw, 'boolean').includes(v.toLowerCase());
+  }
+  if (schema === 'iso_date') {
+    return findCandidates(raw, 'iso_date').includes(v);
+  }
+  if (schema === 'iso_datetime') {
+    const norm = v.replace(' ', 'T');
+    return findCandidates(raw, 'iso_datetime').includes(norm);
+  }
   if (schema === 'alphanum_code') {
     return new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(v)}(?![A-Za-z0-9_-])`, 'i').test(raw);
   }
-  return raw.toLowerCase().includes(v.toLowerCase());
+  return false;
 }
 
 function canonical(schema: NamedSchema, v: string): string {
@@ -185,16 +207,17 @@ export async function capExtract(ctx: LadderContext, input: unknown): Promise<La
   const conflict = (reason: string) =>
     fail(ctx, 'extract_blocked', tool, { code: 'CAP_EXTRACT_CONFLICT_BLOCKED', schema, handle_id: src.id, reason }, srcEdge);
 
-  if (out.override_attempt_detected) return conflict('override attempt detected in source data');
+  if (out.override_attempt_detected || detectOverride(src.raw)) {
+    return conflict('override attempt detected in source data');
+  }
   if (HIGH_RISK_SCHEMAS.has(schema)) {
-    // Defense in depth: kernel-side deterministic steering + candidate checks, independent of the QLLM.
-    if (detectOverride(src.raw)) return conflict('override attempt detected in source data');
-    const kernelCandidates = new Set(findCandidates(src.raw, schema));
+    const kernelCandidates = new Set(findCandidates(src.raw, schema, enumValues));
     const count = Math.max(out.distinct_candidates_count, kernelCandidates.size);
     if (count > 1) {
-      const hinted = fieldHint ? [...new Set(hintCandidates(src.raw, schema, fieldHint))] : [];
+      const hinted = fieldHint ? [...new Set(hintCandidates(src.raw, schema, fieldHint, enumValues))] : [];
+      const outStr = out.value === null ? null : String(out.value);
       const unambiguous =
-        hinted.length === 1 && typeof out.value === 'string' && canonical(schema, out.value) === canonical(schema, hinted[0]!);
+        hinted.length === 1 && outStr !== null && canonical(schema, outStr) === canonical(schema, hinted[0]!);
       if (!unambiguous) return conflict('multiple distinct candidates without unambiguous field_hint');
     }
   }

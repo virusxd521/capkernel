@@ -44,10 +44,30 @@ function logErr(msg: string): void {
   process.stderr.write(`[capkernel:proxy] ${msg}\n`);
 }
 
+const ALLOWED_INHERITED_ENV = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'TERM',
+  'SHELL',
+  'NODE_ENV',
+  'MOCK_LLM',
+  'SYSTEMROOT',
+  'COMSPEC',
+]);
+
 function cleanEnv(extra?: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v === 'string') out[k] = v;
+    if (typeof v === 'string' && ALLOWED_INHERITED_ENV.has(k)) out[k] = v;
   }
   if (extra) {
     for (const [k, v] of Object.entries(extra)) out[k] = v;
@@ -218,10 +238,15 @@ export class McpProxy {
       upstreamRes = await owner.client.callTool({ name, arguments: before.args });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const handle = this.session.sealUpstreamText(name, before.callId, msg);
+      let handle: string | undefined;
+      try {
+        handle = this.session.sealUpstreamText(name, before.callId, msg);
+      } catch {
+        handle = undefined;
+      }
       const err = capError({ code: 'CAP_UPSTREAM_ERROR', tool: name, reason: 'upstream call failed' });
       return {
-        content: [{ type: 'text', text: JSON.stringify({ error: err, message_handle: handle }) }],
+        content: [{ type: 'text', text: JSON.stringify(handle ? { error: err, message_handle: handle } : { error: err }) }],
         isError: true,
       };
     }
@@ -236,10 +261,15 @@ export class McpProxy {
         return { content, isError: true };
       }
       const rawErr = JSON.stringify(upstreamRes.content ?? '');
-      const handle = this.session.sealUpstreamText(name, before.callId, rawErr);
+      let handle: string | undefined;
+      try {
+        handle = this.session.sealUpstreamText(name, before.callId, rawErr);
+      } catch {
+        handle = undefined;
+      }
       const err = capError({ code: 'CAP_UPSTREAM_ERROR', tool: name, reason: 'upstream tool returned error' });
       return {
-        content: [{ type: 'text', text: JSON.stringify({ error: err, message_handle: handle }) }],
+        content: [{ type: 'text', text: JSON.stringify(handle ? { error: err, message_handle: handle } : { error: err }) }],
         isError: true,
       };
     }

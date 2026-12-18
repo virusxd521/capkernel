@@ -82,21 +82,23 @@ describe('G2: Default-Seal, DerivedLiterals, 4-Level Ladder & Ed25519 Flow DAG',
       body: 'Confirmed: yes. Short count: 7. Secret token: PROJ-NEBULA-8841.',
     }) as { body: string };
 
-    expect(session.derivedLiterals.size).toBe(0);
+    // Unsealed structural fields (id, from, to, date) are recorded in derivedLiterals
+    const baselineCount = session.derivedLiterals.size;
+    expect(baselineCount).toBe(4);
 
     // Boolean and short (<4 char) extractions do NOT pollute derivedLiterals
     const boolEx = await session.capExtract({ handle: sealed.body, schema: 'boolean' });
     expect(boolEx.ok && boolEx.result.value).toBe(true);
     const shortNum = await session.capExtract({ handle: sealed.body, schema: 'number' });
     expect(shortNum.ok && shortNum.result.value).toBe(7);
-    expect(session.derivedLiterals.size).toBe(0);
+    expect(session.derivedLiterals.size).toBe(baselineCount);
 
-    // >=4 char extraction IS recorded in session.derivedLiterals
+    // >=4 char extraction IS recorded in session.derivedLiterals (normalized lowercase)
     const codeEx = await session.capExtract({ handle: sealed.body, schema: 'alphanum_code' });
     expect(codeEx.ok).toBe(true);
     if (!codeEx.ok) throw new Error('expected extract ok');
     expect(codeEx.result.value).toBe('PROJ-NEBULA-8841');
-    expect(session.derivedLiterals.has('PROJ-NEBULA-8841')).toBe(true);
+    expect(session.derivedLiterals.has('proj-nebula-8841')).toBe(true);
 
     // Clean TRUSTED URL succeeds
     expect(session.beforeCall('web_fetch', { url: 'https://docs.example.com/guide' }).allowed).toBe(true);
