@@ -263,7 +263,7 @@ An auditor can verify any exported `.jsonl` file offline without network access 
 ### Fixed-Scope Pilot Structure
 
 - **Fee:** $1,500–$3,000 USD fixed fee (scoped by number of wrapped MCP servers, 1 to 3 servers, and custom YAML policy complexity).
-- **Deployment Model:** Local MCP proxy (`npx capkernel proxy`) or localhost HTTP bridge (`npx capkernel serve`) running inside the customer environment. Zero agent code rewrites, zero external SaaS dependencies, and zero customer data sent to third-party dashboards.
+- **Deployment Model:** Local MCP proxy (`node dist/index.js proxy`) or localhost HTTP bridge (`node dist/index.js serve`) running inside the customer environment. Zero agent code rewrites, zero external SaaS dependencies, and zero customer data sent to third-party dashboards.
 
 | Phase | Days | Engineering & Security Activities | Deliverable |
 |---|---|---|---|
