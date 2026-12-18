@@ -75,7 +75,7 @@ function printUsage(to: NodeJS.WriteStream = process.stderr): void {
     [
       'Usage:',
       '  capkernel proxy --policy <yaml> [--watch-only] [--audit-log <path>] [-- <mcp-cmd> [args...]]',
-      '  capkernel serve [--policy <yaml>] [--watch-only] [--port 7900] [--host 127.0.0.1] [--audit-log <path>]',
+      '  capkernel serve [--policy <yaml>] [--watch-only] [--port 7900] [--host 127.0.0.1] [--audit-log <path>] [--token <secret>]',
       '  capkernel report --audit-log <path> [--format md|json] [--out <path>]',
       '  capkernel test  [--self | vitest args...]',
       '',
@@ -119,6 +119,7 @@ async function runServeCli(rawArgs: string[]): Promise<void> {
   const port = flags['port'] ? Number(flags['port']) : 7900;
   const host = flags['host'] ?? '127.0.0.1';
   const auditLogPath = flags['audit-log'];
+  const authToken = flags['token'] ?? process.env['CAPKERNEL_BRIDGE_TOKEN'];
   const mode: KernelMode = flags['watch-only'] === 'true' ? 'watch-only' : 'enforce';
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error('invalid --port');
@@ -130,6 +131,7 @@ async function runServeCli(rawArgs: string[]): Promise<void> {
     port,
     host,
     ...(auditLogPath ? { auditLogPath } : {}),
+    ...(authToken ? { authToken } : {}),
   });
   process.stderr.write(
     `[capkernel:serve] listening on ${bridge.url} (mode=${mode}, policy=${policy.sourcePath ?? 'inline'})\n`,

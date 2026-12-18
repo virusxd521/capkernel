@@ -2,20 +2,30 @@
  * Localhost Kernel HTTP Bridge (`src/proxy/http-bridge.ts`, spec §5.2).
  *
  * Exposes `KernelSession` over `127.0.0.1` JSON endpoints for non-MCP harnesses
- * such as AgentDojo (`capkernel serve --port 7900`):
+ * such as AgentDojo (`node dist/index.js serve --port 7900`):
+ *   GET  /v1/health
  *   POST /v1/session
  *   POST /v1/before-call
  *   POST /v1/after-call
  *   POST /v1/cap-extract
  *   POST /v1/cap-summarize
  *   POST /v1/render-display
+ *
+ * Security hardening:
+ *   - Strict Host header allowlist (blocks DNS rebinding)
+ *   - Rejects browser Origin headers (blocks cross-origin browser requests)
+ *   - Requires `application/json` Content-Type on POST (blocks text/plain simple CORS)
+ *   - Optional constant-time Bearer token (`authToken` / `--token` / `CAPKERNEL_BRIDGE_TOKEN`)
+ *   - Server-pinned policy and audit log path only (caller-supplied paths are rejected)
+ *   - Bounded session map to prevent unbounded memory growth
  */
+import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { capError } from '../errors.js';
 import { KernelSession, type KernelMode } from '../kernel.js';
 import type { McpToolDescriptor } from '../policy/auto-classify.js';
-import { loadPolicy, type Policy } from '../policy/schema.js';
+import type { Policy } from '../policy/schema.js';
 import type { QuarantinedLLM } from '../declassify/quarantined-llm.js';
 import { PLANNER_HANDLE_GRAMMAR, VIRTUAL_TOOLS } from './planner-prompt.js';
 
@@ -26,6 +36,10 @@ export interface HttpBridgeOptions {
   host?: string;
   auditLogPath?: string;
   qllm?: QuarantinedLLM;
+  /** Optional Bearer token required on all /v1/* requests. */
+  authToken?: string;
+  /** Maximum concurrent in-memory sessions before oldest is evicted (default 256). */
+  maxSessions?: number;
 }
 
 export interface RunningHttpBridge {
@@ -38,14 +52,60 @@ export interface RunningHttpBridge {
 }
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_SESSIONS = 256;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body, 'utf8'),
+    'x-content-type-options': 'nosniff',
   });
   res.end(body);
+}
+
+function normalizeHostHeader(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']');
+    if (end < 0) return null;
+    const rest = trimmed.slice(end + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return null;
+    return trimmed.slice(0, end + 1);
+  }
+  const colon = trimmed.indexOf(':');
+  if (colon >= 0) {
+    const portPart = trimmed.slice(colon + 1);
+    if (!/^\d{1,5}$/.test(portPart)) return null;
+    return trimmed.slice(0, colon);
+  }
+  return trimmed;
+}
+
+function isAllowedHostHeader(rawHost: string | undefined, bindHost: string): boolean {
+  const parsed = normalizeHostHeader(rawHost);
+  if (!parsed) return false;
+  const normalizedBind = bindHost.toLowerCase();
+  if (LOOPBACK_HOSTS.has(normalizedBind)) {
+    return LOOPBACK_HOSTS.has(parsed);
+  }
+  return parsed === normalizedBind || parsed === `[${normalizedBind}]`;
+}
+
+function constantTimeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isJsonContentType(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json';
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -68,6 +128,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningHttpBridge> {
   const host = opts.host ?? '127.0.0.1';
   const requestedPort = opts.port ?? 7900;
+  const authToken = opts.authToken && opts.authToken.length > 0 ? opts.authToken : undefined;
+  const maxSessions = Math.max(1, opts.maxSessions ?? DEFAULT_MAX_SESSIONS);
   const sessions = new Map<string, KernelSession>();
 
   const requireSession = (body: Record<string, unknown>, res: ServerResponse): KernelSession | null => {
@@ -82,6 +144,25 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (!isAllowedHostHeader(req.headers.host, host)) {
+        sendJson(res, 403, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'disallowed host header' }) });
+        return;
+      }
+
+      if (typeof req.headers.origin === 'string' && req.headers.origin.length > 0) {
+        sendJson(res, 403, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'browser origin header rejected' }) });
+        return;
+      }
+
+      if (authToken) {
+        const auth = req.headers.authorization;
+        const provided = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : '';
+        if (!provided || !constantTimeTokenMatch(provided, authToken)) {
+          sendJson(res, 401, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'missing or invalid bearer token' }) });
+          return;
+        }
+      }
+
       const url = new URL(req.url ?? '/', `http://${host}`);
       if (req.method === 'GET' && url.pathname === '/v1/health') {
         sendJson(res, 200, {
@@ -97,21 +178,38 @@ export async function startHttpBridge(opts: HttpBridgeOptions): Promise<RunningH
         return;
       }
 
+      if (!isJsonContentType(req.headers['content-type'])) {
+        sendJson(res, 415, { ok: false, error: capError({ code: 'CAP_BAD_REQUEST', reason: 'content-type must be application/json' }) });
+        return;
+      }
+
       const body = await readJsonBody(req);
 
       if (url.pathname === '/v1/session') {
-        const policy = typeof body.policy_path === 'string' ? loadPolicy(body.policy_path) : opts.policy;
-        const auditLogPath = typeof body.audit_log_path === 'string' ? body.audit_log_path : opts.auditLogPath;
+        if (body.policy_path !== undefined || body.audit_log_path !== undefined) {
+          sendJson(res, 400, {
+            ok: false,
+            error: capError({
+              code: 'CAP_BAD_REQUEST',
+              reason: 'caller-supplied policy_path and audit_log_path are forbidden; configure via server startup flags',
+            }),
+          });
+          return;
+        }
         const mode: KernelMode =
           body.mode === 'watch-only' || body.mode === 'enforce' ? body.mode : (opts.mode ?? 'enforce');
         const session = new KernelSession({
-          policy,
+          policy: opts.policy,
           mode,
-          ...(auditLogPath ? { auditLogPath } : {}),
+          ...(opts.auditLogPath ? { auditLogPath: opts.auditLogPath } : {}),
           ...(opts.qllm ? { qllm: opts.qllm } : {}),
         });
         if (Array.isArray(body.discovered_tools)) {
           session.registerDiscoveredTools(body.discovered_tools as McpToolDescriptor[]);
+        }
+        if (sessions.size >= maxSessions) {
+          const oldestKey = sessions.keys().next().value;
+          if (oldestKey !== undefined) sessions.delete(oldestKey);
         }
         sessions.set(session.id, session);
         sendJson(res, 200, {

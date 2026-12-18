@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { verifyAuditLogFile } from '../src/crypto/audit.js';
 import { HANDLE_STRICT_RE } from '../src/crypto/handles.js';
 import { MockQuarantinedLLM } from '../src/declassify/quarantined-llm.js';
-import { loadPolicy } from '../src/policy/schema.js';
+import { loadPolicy, parsePolicy } from '../src/policy/schema.js';
+import { autoClassifyTool } from '../src/policy/auto-classify.js';
 import { startHttpBridge } from '../src/proxy/http-bridge.js';
 
 /**
@@ -313,5 +314,153 @@ describe('G5: Drop-In MCP Stdio Proxy & Localhost HTTP Bridge', () => {
     } finally {
       await bridge.close();
     }
+  });
+
+  it('hardens localhost HTTP bridge against DNS rebinding, browser Origin, text/plain CORS, caller file paths, and enforces optional bearer auth', async () => {
+    const policy = loadPolicy('policies/default.policy.yaml');
+    const bridge = await startHttpBridge({
+      policy,
+      port: 0,
+      qllm: new MockQuarantinedLLM(),
+      authToken: 'test-bridge-secret-123',
+      maxSessions: 2,
+    });
+
+    try {
+      // Missing bearer token -> 401
+      const unauth = await fetch(`${bridge.url}/v1/health`);
+      expect(unauth.status).toBe(401);
+
+      // Browser Origin header -> 403 even with valid token
+      const withOrigin = await fetch(`${bridge.url}/v1/session`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'content-type': 'application/json',
+          origin: 'https://evil.example',
+        },
+        body: '{}',
+      });
+      expect(withOrigin.status).toBe(403);
+
+      // Non-JSON Content-Type (simple CORS text/plain) -> 415
+      const textPlain = await fetch(`${bridge.url}/v1/session`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'content-type': 'text/plain',
+        },
+        body: '{}',
+      });
+      expect(textPlain.status).toBe(415);
+
+      // Caller-supplied policy_path or audit_log_path -> 400 forbidden
+      const badPolicyPath = await fetch(`${bridge.url}/v1/session`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ policy_path: '/etc/passwd' }),
+      });
+      expect(badPolicyPath.status).toBe(400);
+
+      const badAuditPath = await fetch(`${bridge.url}/v1/session`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-bridge-secret-123',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ audit_log_path: '/tmp/attacker-write.jsonl' }),
+      });
+      expect(badAuditPath.status).toBe(400);
+
+      // Disallowed Host header (DNS rebinding) via raw http.request -> 403
+      const httpMod = await import('node:http');
+      const badHostStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpMod.request(
+          {
+            hostname: '127.0.0.1',
+            port: bridge.port,
+            path: '/v1/health',
+            method: 'GET',
+            headers: {
+              host: 'rebind.attacker.example',
+              authorization: 'Bearer test-bridge-secret-123',
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(badHostStatus).toBe(403);
+
+      // Valid authorized requests succeed and honor bounded maxSessions (2)
+      const createAuthorized = async (): Promise<string> => {
+        const res = await fetch(`${bridge.url}/v1/session`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer test-bridge-secret-123',
+            'content-type': 'application/json',
+          },
+          body: '{}',
+        });
+        expect(res.status).toBe(200);
+        const data = (await res.json()) as { session_id: string };
+        return data.session_id;
+      };
+      const s1 = await createAuthorized();
+      const s2 = await createAuthorized();
+      const s3 = await createAuthorized();
+      expect(bridge.getSession(s1)).toBeUndefined();
+      expect(bridge.getSession(s2)).toBeDefined();
+      expect(bridge.getSession(s3)).toBeDefined();
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it('supports camelCase, kebab-case, dotted MCP tool names and classifies shell/SQL sinks conservatively', () => {
+    const policy = parsePolicy({
+      version: 1,
+      tools: {
+        sendEmail: {
+          classification: 'SENSITIVE_SINK',
+          params: { to: { allowed_labels: ['TRUSTED'] } },
+        },
+        'stripe-refund': {
+          classification: 'DESTRUCTIVE_SINK',
+          params: { chargeId: { allowed_labels: ['TRUSTED', 'TRUSTED_DERIVED'] } },
+        },
+        'erp.po.update': {
+          classification: 'SENSITIVE_SINK',
+          params: { poNumber: { allowed_labels: ['TRUSTED', 'TRUSTED_DERIVED'] } },
+        },
+      },
+    });
+    expect(Object.keys(policy.tools)).toEqual(['sendEmail', 'stripe-refund', 'erp.po.update']);
+
+    const sendEmailAuto = autoClassifyTool({
+      name: 'sendEmail',
+      inputSchema: { properties: { targetUrl: { type: 'string' }, body: { type: 'string' } } },
+    });
+    expect(sendEmailAuto?.classification).toContain('SENSITIVE_SINK');
+    expect(sendEmailAuto?.params['targetUrl']?.allowed_labels).toEqual(['TRUSTED']);
+
+    const stripeAuto = autoClassifyTool({ name: 'stripe-refund' });
+    expect(stripeAuto?.classification).toContain('DESTRUCTIVE_SINK');
+
+    const bashAuto = autoClassifyTool({ name: 'runBash' });
+    expect(bashAuto?.classification).toContain('DESTRUCTIVE_SINK');
+
+    const sqlAuto = autoClassifyTool({ name: 'db.executeSql' });
+    expect(sqlAuto?.classification).toContain('DESTRUCTIVE_SINK');
+
+    const erpAuto = autoClassifyTool({ name: 'erp.po.update' });
+    expect(erpAuto?.classification).toContain('SENSITIVE_SINK');
   });
 });

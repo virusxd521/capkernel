@@ -131,12 +131,9 @@ class KernelBridgeClient:
             return json.loads(resp.read().decode("utf-8"))
 
     def create_session(self, policy_path: str | None = None, audit_log_path: str | None = None) -> dict[str, Any]:
-        body: dict[str, Any] = {}
-        if policy_path:
-            body["policy_path"] = policy_path
-        if audit_log_path:
-            body["audit_log_path"] = audit_log_path
-        return self._post("/v1/session", body)
+        # Policy and audit log paths are pinned on the `capkernel serve` CLI process, never caller-supplied.
+        del policy_path, audit_log_path
+        return self._post("/v1/session", {})
 
     def before_call(self, session_id: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return self._post("/v1/before-call", {"session_id": session_id, "tool": tool, "arguments": arguments})

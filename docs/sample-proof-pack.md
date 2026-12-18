@@ -14,7 +14,7 @@ Under a correctly configured CapKernel YAML policy:
 
 > **Untrusted data can never pick the tool or the receiver.**
 
-CapKernel runs as a drop-in Model Context Protocol (MCP) proxy between an AI agent (the Planner) and its tool servers. It requires no agent code changes and no LLM HTTP MITM proxy.
+CapKernel runs as a TypeScript stdio MCP proxy or hardened localhost HTTP bridge between an AI agent (the Planner) and its tool servers. It requires zero agent rewrite for `--watch-only` discovery and policy blocking (displaying `cap_summarize` text back to end users requires one `renderDisplay()` hook in the host). Remote Streamable HTTP/SSE MCP transport and multi-tenant isolation are scoped as pilot work.
 
 How CapKernel enforces this boundary:
 

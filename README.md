@@ -4,7 +4,9 @@
 
 ![CapKernel Break My Agent Demo](docs/capkernel-demo-hero.png)
 
-CapKernel is a drop-in TypeScript proxy between an AI agent and its MCP tool servers. Untrusted tool outputs (emails, web pages, tickets) stay inside a kernel-held **Capability Vault**. The planner model only sees signed opaque handles (`@cap:<id>.<hmac>`), never the raw attacker text — so hidden instructions in untrusted data cannot steer tool calls or pick recipients.
+CapKernel is a TypeScript MCP proxy (stdio today) plus a hardened localhost HTTP bridge between an AI agent and its tool servers. Untrusted tool outputs (emails, web pages, tickets) stay inside a kernel-held **Capability Vault**. The planner model only sees signed opaque handles (`@cap:<id>.<hmac>`), never the raw attacker text — so hidden instructions in untrusted data cannot steer tool calls or pick recipients.
+
+**Current transport scope:** Stage 0 supports local stdio MCP servers and a localhost HTTP bridge (`--host 127.0.0.1`, strict `Host`/`Origin`/`Content-Type` checks, optional `--token` bearer auth). Zero agent rewrite applies to `--watch-only` discovery and policy blocking; displaying `cap_summarize` text back to end users requires one `renderDisplay()` hook in the host (already exposed on `KernelSession` and `POST /v1/render-display`). Remote Streamable HTTP/SSE MCP transport and multi-tenant session isolation are scoped as pilot work.
 
 See the [Sample Enterprise Security Proof Pack](docs/sample-proof-pack.md) for what a 30-day pilot report delivers.
 
@@ -69,7 +71,7 @@ We do **not** claim "0% prompt injection." CapKernel does **not** stop:
 CapKernel sits **next to** [CaMeL](https://github.com/google-research/camel-prompt-injection) (Google DeepMind) and **FIDES** (Microsoft Research, shipped experimentally in Python inside Microsoft's Agent Framework):
 
 - **CaMeL / FIDES:** Research-backed IFC in Python / framework-specific runtimes.
-- **CapKernel:** TypeScript + MCP wire proxy for **any** agent framework, with no agent rewrite and a `--watch-only` front door.
+- **CapKernel:** TypeScript + MCP wire proxy (stdio + localhost HTTP bridge) for **any** agent framework, with zero rewrite for `--watch-only` discovery and policy blocking.
 
 ---
 
@@ -89,8 +91,8 @@ Additional CLI commands:
 # Embedded Flow DAG self-test (verifies Ed25519 signatures)
 node dist/index.js test --self
 
-# Localhost HTTP kernel bridge (for non-MCP / Python harnesses)
-node dist/index.js serve --policy policies/default.policy.yaml --port 7900
+# Localhost HTTP kernel bridge (hardened: strict Host/Origin/JSON checks, server-pinned policy, optional --token)
+node dist/index.js serve --policy policies/default.policy.yaml --port 7900 --token <optional-secret>
 ```
 
 Run the offline test suite (handles, lattice policy, 18 scripted injection smoke tests, MCP stdio proxy, watch-only & risk report):
@@ -99,4 +101,4 @@ Run the offline test suite (handles, lattice policy, 18 scripted injection smoke
 npm test
 ```
 
-**Status note:** Current tests (`44/44` passing) are offline unit, proxy, and scripted smoke tests. Live-LLM AgentDojo benchmark numbers against the real CaMeL and Microsoft FIDES implementations are not published yet.
+**Status note:** Current tests (`46/46` passing) are offline unit, proxy, HTTP bridge hardening, and scripted smoke tests. Live-LLM AgentDojo benchmark numbers against the real CaMeL and Microsoft FIDES implementations are not published yet.

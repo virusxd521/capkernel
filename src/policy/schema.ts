@@ -7,7 +7,7 @@ import yaml from 'js-yaml';
 import { z } from 'zod';
 import { ENUM_VALUE_RE, MAX_ENUM_VALUES, NAMED_SCHEMAS } from './named-schemas.js';
 
-export const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+export const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
 export const SNAKE_CASE_TOOL_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export const ClassificationZ = z.enum([
@@ -100,8 +100,12 @@ export const PolicyZ = z
   .strict()
   .superRefine((policy, ctx) => {
     for (const [name, tool] of Object.entries(policy.tools)) {
-      if (!TOOL_NAME_RE.test(name) || !SNAKE_CASE_TOOL_RE.test(name)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tools', name], message: 'tool names must be snake_case ^[a-z][a-z0-9_]{0,63}$' });
+      if (!TOOL_NAME_RE.test(name)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['tools', name],
+          message: 'tool names must match ^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$',
+        });
       }
       if (name === 'cap_extract' || name === 'cap_summarize') {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tools', name], message: 'cap_* names are reserved for kernel virtual tools' });
